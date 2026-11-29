@@ -414,7 +414,7 @@ describe("archive utils", () => {
     });
   });
 
-  it("rejects zip archives whose actual central directory exceeds the entry limit before parsing", async () => {
+  it("rejects invalid zip entry count metadata before extracting files", async () => {
     await withArchiveCase("zip", async ({ archivePath, extractDir }) => {
       const archiveBytes = createZipCentralDirectoryArchive({
         actualEntryCount: 2,
@@ -423,14 +423,16 @@ describe("archive utils", () => {
       });
       await fs.writeFile(archivePath, archiveBytes);
 
-      await expect(
+      await expectRejectedCode(
         extractArchive({
           archivePath,
           destDir: extractDir,
           timeoutMs: ARCHIVE_EXTRACT_TIMEOUT_MS,
-          limits: { maxEntries: 1 },
         }),
-      ).rejects.toThrow("archive entry count exceeds limit");
+        "archive-header-invalid",
+      );
+
+      await expect(fs.readdir(extractDir)).resolves.toEqual([]);
     });
   });
 
