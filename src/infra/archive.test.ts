@@ -299,13 +299,16 @@ describe("archive utils", () => {
 
       await tar.c({ cwd: insideDir, file: archivePath }, ["../outside.txt"]);
 
-      await expect(
+      await expectRejectedCode(
         extractArchive({
           archivePath,
           destDir: extractDir,
           timeoutMs: ARCHIVE_EXTRACT_TIMEOUT_MS,
         }),
-      ).rejects.toThrow(/escapes destination/i);
+        "entry-path",
+      );
+
+      await expect(fs.readdir(extractDir)).resolves.toEqual([]);
     });
   });
 
@@ -444,13 +447,16 @@ describe("archive utils", () => {
       await fs.writeFile(outsideFile, "owned");
       await tar.c({ file: archivePath, preservePaths: true }, [outsideFile]);
 
-      await expect(
+      await expectRejectedCode(
         extractArchive({
           archivePath,
           destDir: extractDir,
           timeoutMs: ARCHIVE_EXTRACT_TIMEOUT_MS,
         }),
-      ).rejects.toThrow(/absolute|drive path|escapes destination/i);
+        "entry-path",
+      );
+
+      await expect(fs.readdir(extractDir)).resolves.toEqual([]);
     });
   });
 });
