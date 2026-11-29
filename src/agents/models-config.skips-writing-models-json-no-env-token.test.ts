@@ -234,7 +234,7 @@ describe("models-config", () => {
   it("preserves existing generated plugin catalog secrets in merge mode", async () => {
     await withTempHome(async (home) => {
       const agentDir = path.join(home, "agent-plugin-merge");
-      await fs.mkdir(agentDir, { recursive: true });
+      await fs.mkdir(agentDir, { recursive: true, mode: 0o700 });
       await fs.writeFile(path.join(agentDir, "models.json"), JSON.stringify({ providers: {} }));
       replacePersistedPluginModelCatalogs({
         agentDir,

@@ -361,20 +361,20 @@ describe("writeCliImages", () => {
       mimeType: "image/png",
     };
 
-    await fs.mkdir(imageRoot, { recursive: true });
-    await fs.writeFile(stalePath, "stale");
-    await fs.writeFile(freshPath, "fresh");
-    const staleTime = new Date(Date.now() - 8 * 24 * 60 * 60 * 1_000);
-    await fs.utimes(stalePath, staleTime, staleTime);
-
-    const written = await prepareCliPromptImagePayload({
-      backend: { command: "gemini", imagePathScope: "workspace" },
-      prompt: "",
-      workspaceDir,
-      images: [image],
-    });
-
     try {
+      await fs.mkdir(imageRoot, { recursive: true, mode: 0o700 });
+      await fs.writeFile(stalePath, "stale");
+      await fs.writeFile(freshPath, "fresh");
+      const staleTime = new Date(Date.now() - 8 * 24 * 60 * 60 * 1_000);
+      await fs.utimes(stalePath, staleTime, staleTime);
+
+      const written = await prepareCliPromptImagePayload({
+        backend: { command: "gemini", imagePathScope: "workspace" },
+        prompt: "",
+        workspaceDir,
+        images: [image],
+      });
+
       await expect(fs.access(stalePath)).rejects.toMatchObject({ code: "ENOENT" });
       await expect(fs.readFile(freshPath, "utf-8")).resolves.toBe("fresh");
       await expect(

@@ -22,12 +22,12 @@ export function createFixtureSuite(rootPrefix: string) {
       await fs.rm(fixtureRoot, { recursive: true, force: true });
       fixtureRoot = "";
     },
-    async createCaseDir(prefix: string): Promise<string> {
+    async createCaseDir(prefix: string, options?: { mode?: number }): Promise<string> {
       if (!fixtureRoot) {
         throw new Error("Fixture suite not initialized");
       }
       const dir = path.join(fixtureRoot, `${prefix}-${fixtureCount++}`);
-      await fs.mkdir(dir, { recursive: true });
+      await fs.mkdir(dir, { recursive: true, ...options });
       return dir;
     },
   };

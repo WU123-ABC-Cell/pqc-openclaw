@@ -300,7 +300,7 @@ describe("models-config runtime source snapshot", () => {
   });
 
   it("projects cloned runtime configs onto source snapshot when preserving provider auth", async () => {
-    const agentDir = await fixtureSuite.createCaseDir("agent");
+    const agentDir = await fixtureSuite.createCaseDir("agent", { mode: 0o700 });
     await withTempEnv(MODELS_CONFIG_IMPLICIT_ENV_VARS, async () => {
       unsetEnv(MODELS_CONFIG_IMPLICIT_ENV_VARS);
       const sourceConfig = createOpenAiApiKeySourceConfig();
@@ -326,7 +326,7 @@ describe("models-config runtime source snapshot", () => {
   });
 
   it("preserves source markers for custom-provider api keys after models status secret resolution", async () => {
-    const agentDir = await fixtureSuite.createCaseDir("agent");
+    const agentDir = await fixtureSuite.createCaseDir("agent", { mode: 0o700 });
     await withTempEnv(MODELS_CONFIG_IMPLICIT_ENV_VARS, async () => {
       unsetEnv(MODELS_CONFIG_IMPLICIT_ENV_VARS);
       const sourceConfig = createCustomProviderApiKeySourceConfig();
@@ -344,7 +344,7 @@ describe("models-config runtime source snapshot", () => {
   });
 
   it("invalidates cached readiness when projected config changes under the same runtime snapshot", async () => {
-    const agentDir = await fixtureSuite.createCaseDir("agent");
+    const agentDir = await fixtureSuite.createCaseDir("agent", { mode: 0o700 });
     await withTempEnv(MODELS_CONFIG_IMPLICIT_ENV_VARS, async () => {
       unsetEnv(MODELS_CONFIG_IMPLICIT_ENV_VARS);
       const sourceConfig = createOpenAiApiKeySourceConfig();
