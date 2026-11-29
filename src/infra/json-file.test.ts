@@ -8,10 +8,6 @@ import { loadJsonFile, saveJsonFile } from "./json-file.js";
 const SAVED_PAYLOAD = { enabled: true, count: 2 };
 const PREVIOUS_JSON = '{"enabled":false}\n';
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
 function writeExistingJson(pathname: string) {
   fs.writeFileSync(pathname, PREVIOUS_JSON, "utf8");
 }
@@ -116,16 +112,24 @@ describe("json-file helpers", () => {
   });
 
   it("writes through a sibling temp file before replacing the destination", async () => {
-    await withJsonPath(({ pathname }) => {
+    await withJsonPath(({ root, pathname }) => {
       writeExistingJson(pathname);
-      const renameSpy = vi.spyOn(fs, "renameSync");
+      const originalRename = fs.renameSync.bind(fs);
+      const renameSpy = vi.spyOn(fs, "renameSync").mockImplementation((source, target) => {
+        const temporaryPath = String(source);
+        expect(target).toBe(pathname);
+        expect(temporaryPath).not.toBe(pathname);
+        expect(path.dirname(temporaryPath)).toBe(root);
+        expect(JSON.parse(fs.readFileSync(source, "utf8"))).toEqual(SAVED_PAYLOAD);
+        expect(fs.readFileSync(target, "utf8")).toBe(PREVIOUS_JSON);
+        originalRename(source, target);
+      });
 
       saveJsonFile(pathname, SAVED_PAYLOAD);
 
-      const renameCall = renameSpy.mock.calls.find(([, target]) => target === pathname);
-      expect(renameCall?.[0]).toMatch(new RegExp(`^${escapeRegExp(pathname)}\\..+\\.tmp$`));
-      expect(renameSpy).toHaveBeenCalledWith(renameCall?.[0], pathname);
+      expect(renameSpy).toHaveBeenCalledTimes(1);
       expect(loadJsonFile(pathname)).toEqual(SAVED_PAYLOAD);
+      expect(fs.readdirSync(root)).toEqual([path.basename(pathname)]);
     });
   });
 
