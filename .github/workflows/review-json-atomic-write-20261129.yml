@@ -1,0 +1,46 @@
+name: JSON atomic write verification
+
+on:
+  push:
+    branches: [review/json-atomic-write-ci-20261129]
+    paths: [.github/workflows/review-json-atomic-write-20261129.yml]
+
+permissions:
+  contents: read
+
+env:
+  CANDIDATE_SHA: babeb6b6761391e9652079dd5cf3ee33c5b370fe
+  OPENCLAW_VITEST_MAX_WORKERS: "2"
+
+jobs:
+  json:
+    name: JSON atomic replacement (Node 24.16.0)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Check out exact JSON test candidate
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+
+      - name: Verify checkout
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          printf 'Product checkout %s\n' "$actual"
+          test "$actual" = "$CANDIDATE_SHA"
+
+      - name: Install locked dependencies
+        uses: ./.github/actions/setup-node-env
+        with:
+          node-version: "24.16.0"
+          frozen-lockfile: "true"
+          install-bun: "false"
+
+      - name: JSON file tests
+        run: |
+          set -euo pipefail
+          test "$(node --version)" = v24.16.0
+          test "$(node -p 'require("./node_modules/@openclaw/fs-safe/package.json").version')" = 0.12.0
+          node scripts/run-vitest.mjs run src/infra/json-file.test.ts --reporter=verbose
