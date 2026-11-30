@@ -370,7 +370,6 @@ async function writeCliImages(params: {
     workspaceDir: params.workspaceDir,
   });
   await fs.mkdir(imageRoot, { recursive: true, mode: 0o700 });
-  await sweepCliImageRoot(imageRoot);
   const store = privateFileStore(imageRoot);
   const paths: string[] = [];
   for (const image of params.images) {
@@ -379,6 +378,8 @@ async function writeCliImages(params: {
     await store.writeText(fileName, buffer);
     paths.push(store.path(fileName));
   }
+  // Sweep only after private-store writes have succeeded.
+  await sweepCliImageRoot(imageRoot);
   // Keep content-addressed image paths stable across Claude CLI runs so prompt
   // text and argv don't churn on every turn with fresh temp-dir suffixes.
   const cleanup = async () => {};

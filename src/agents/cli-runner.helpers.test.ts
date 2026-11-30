@@ -385,6 +385,45 @@ describe("writeCliImages", () => {
     }
   });
 
+  it.runIf(process.platform !== "win32")(
+    "preserves stale CLI images when the cache is rejected and sweeps them after a successful retry",
+    async () => {
+      const workspaceDir = await fs.mkdtemp(
+        path.join(resolvePreferredOpenClawTmpDir(), "openclaw-cli-write-retry-"),
+      );
+      const imageRoot = path.join(workspaceDir, ".openclaw-cli-images");
+      const stalePath = path.join(imageRoot, "stale.png");
+      const bytes = Buffer.from("new-image");
+      const prepareImage = () =>
+        prepareCliPromptImagePayload({
+          backend: { command: "gemini", imagePathScope: "workspace" },
+          prompt: "",
+          workspaceDir,
+          images: [{ type: "image", data: bytes.toString("base64"), mimeType: "image/png" }],
+        });
+
+      try {
+        await fs.mkdir(imageRoot);
+        await fs.chmod(imageRoot, 0o755);
+        await fs.writeFile(stalePath, "stale");
+        const staleTime = new Date(Date.now() - 8 * 24 * 60 * 60 * 1_000);
+        await fs.utimes(stalePath, staleTime, staleTime);
+
+        await expect(prepareImage()).rejects.toMatchObject({ code: "insecure-permissions" });
+        await expect(fs.readFile(stalePath, "utf8")).resolves.toBe("stale");
+        await expect(fs.readdir(imageRoot)).resolves.toEqual(["stale.png"]);
+
+        await fs.chmod(imageRoot, 0o700);
+        const written = await prepareImage();
+        const imagePath = expectDefined(written.imagePaths?.[0], "written image after retry");
+        await expect(fs.readFile(imagePath)).resolves.toEqual(bytes);
+        await expect(fs.readdir(imageRoot)).resolves.toEqual([path.basename(imagePath)]);
+      } finally {
+        await fs.rm(workspaceDir, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("hydrates prompt media refs into codex image args through the helper seams", async () => {
     const tempDir = await fs.mkdtemp(
       path.join(resolvePreferredOpenClawTmpDir(), "openclaw-cli-prompt-image-"),
