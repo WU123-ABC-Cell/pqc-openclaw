@@ -7,7 +7,6 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { stripSystemPromptCacheBoundary } from "@openclaw/ai/internal/shared";
-import { FsSafeError } from "@openclaw/fs-safe/errors";
 import { MAX_IMAGE_BYTES } from "@openclaw/media-core/constants";
 import { extensionForMime } from "@openclaw/media-core/mime";
 import {
@@ -20,7 +19,10 @@ import type { ThinkLevel } from "../../auto-reply/thinking.js";
 import type { ChatType } from "../../channels/chat-type.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveRuntimeOsLabel } from "../../infra/os-summary.js";
-import { privateFileStore } from "../../infra/private-file-store.js";
+import {
+  addPrivateDirectoryPermissionHint,
+  privateFileStore,
+} from "../../infra/private-file-store.js";
 import { tempWorkspace } from "../../infra/private-temp-workspace.js";
 import { resolvePreferredOpenClawTmpDir } from "../../infra/tmp-openclaw-dir.js";
 import type { ImageContent } from "../../llm/types.js";
@@ -381,18 +383,7 @@ async function writeCliImages(params: {
       paths.push(store.path(fileName));
     }
   } catch (error) {
-    if (
-      process.platform !== "win32" &&
-      error instanceof FsSafeError &&
-      error.code === "insecure-permissions"
-    ) {
-      throw new FsSafeError(
-        error.code,
-        `${error.message} If the directory is owned by the account running OpenClaw, use chmod 700 on it and retry.`,
-        { cause: error },
-      );
-    }
-    throw error;
+    throw addPrivateDirectoryPermissionHint(error);
   }
   // Sweep only after private-store writes have succeeded.
   await sweepCliImageRoot(imageRoot);

@@ -231,6 +231,39 @@ describe("models-config", () => {
     });
   });
 
+  it.runIf(process.platform !== "win32")(
+    "explains insecure model directory permissions and preserves the config until retry",
+    async () => {
+      await withTempHome(async (home) => {
+        await withTempEnv(MODELS_CONFIG_IMPLICIT_ENV_VARS, async () => {
+          unsetEnv(MODELS_CONFIG_IMPLICIT_ENV_VARS);
+          const agentDir = path.join(home, "legacy-agent");
+          const configPath = path.join(agentDir, "models.json");
+          const existing = Buffer.from('{"providers":{}}\n');
+          await fs.mkdir(agentDir);
+          await fs.chmod(agentDir, 0o755);
+          await fs.writeFile(configPath, existing, { mode: 0o600 });
+          setTestEnvValue("OPENCLAW_AGENT_DIR", agentDir);
+          const writeModels = () => ensureOpenClawModelsJson(CUSTOM_PROXY_MODELS_CONFIG, agentDir);
+
+          await expect(writeModels()).rejects.toMatchObject({
+            code: "insecure-permissions",
+            message: expect.stringContaining("chmod 700"),
+            cause: expect.objectContaining({ code: "insecure-permissions" }),
+          });
+          await expect(fs.readFile(configPath)).resolves.toEqual(existing);
+          expect((await fs.stat(agentDir)).mode & 0o777).toBe(0o755);
+
+          await fs.chmod(agentDir, 0o700);
+          await expect(writeModels()).resolves.toMatchObject({ wrote: true });
+          const providers = await readGeneratedProviders(agentDir);
+          expect(providers["custom-proxy"]?.baseUrl).toBe("http://localhost:4000/v1");
+          expect((await fs.stat(configPath)).mode & 0o777).toBe(0o600);
+        });
+      });
+    },
+  );
+
   it("preserves existing generated plugin catalog secrets in merge mode", async () => {
     await withTempHome(async (home) => {
       const agentDir = path.join(home, "agent-plugin-merge");

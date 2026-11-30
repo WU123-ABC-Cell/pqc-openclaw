@@ -16,7 +16,10 @@ import {
 } from "../config/config.js";
 import { createConfigRuntimeEnv } from "../config/env-vars.js";
 import { hashRuntimeConfigValue } from "../config/runtime-snapshot.js";
-import { privateFileStore } from "../infra/private-file-store.js";
+import {
+  addPrivateDirectoryPermissionHint,
+  privateFileStore,
+} from "../infra/private-file-store.js";
 import { resolveInstalledManifestRegistryIndexFingerprint } from "../plugins/manifest-registry-installed.js";
 import {
   resolvePluginMetadataSnapshot,
@@ -177,7 +180,11 @@ async function writeModelsFileAtomicForModelsJson(
   targetPath: string,
   contents: string,
 ): Promise<void> {
-  await privateFileStore(path.dirname(targetPath)).writeText(path.basename(targetPath), contents);
+  try {
+    await privateFileStore(path.dirname(targetPath)).writeText(path.basename(targetPath), contents);
+  } catch (error) {
+    throw addPrivateDirectoryPermissionHint(error);
+  }
 }
 
 if (process.env.VITEST || process.env.NODE_ENV === "test") {
