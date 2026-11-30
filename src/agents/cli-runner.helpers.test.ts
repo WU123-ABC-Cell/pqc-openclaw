@@ -409,7 +409,10 @@ describe("writeCliImages", () => {
         const staleTime = new Date(Date.now() - 8 * 24 * 60 * 60 * 1_000);
         await fs.utimes(stalePath, staleTime, staleTime);
 
-        await expect(prepareImage()).rejects.toMatchObject({ code: "insecure-permissions" });
+        await expect(prepareImage()).rejects.toMatchObject({
+          code: "insecure-permissions",
+          message: expect.stringContaining("chmod 700"),
+        });
         await expect(fs.readFile(stalePath, "utf8")).resolves.toBe("stale");
         await expect(fs.readdir(imageRoot)).resolves.toEqual(["stale.png"]);
 

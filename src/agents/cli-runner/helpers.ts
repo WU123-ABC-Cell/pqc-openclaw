@@ -7,6 +7,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { stripSystemPromptCacheBoundary } from "@openclaw/ai/internal/shared";
+import { FsSafeError } from "@openclaw/fs-safe/errors";
 import { MAX_IMAGE_BYTES } from "@openclaw/media-core/constants";
 import { extensionForMime } from "@openclaw/media-core/mime";
 import {
@@ -372,11 +373,26 @@ async function writeCliImages(params: {
   await fs.mkdir(imageRoot, { recursive: true, mode: 0o700 });
   const store = privateFileStore(imageRoot);
   const paths: string[] = [];
-  for (const image of params.images) {
-    const fileName = path.basename(resolveCliImagePath(image));
-    const buffer = Buffer.from(image.data, "base64");
-    await store.writeText(fileName, buffer);
-    paths.push(store.path(fileName));
+  try {
+    for (const image of params.images) {
+      const fileName = path.basename(resolveCliImagePath(image));
+      const buffer = Buffer.from(image.data, "base64");
+      await store.writeText(fileName, buffer);
+      paths.push(store.path(fileName));
+    }
+  } catch (error) {
+    if (
+      process.platform !== "win32" &&
+      error instanceof FsSafeError &&
+      error.code === "insecure-permissions"
+    ) {
+      throw new FsSafeError(
+        error.code,
+        `${error.message} If the directory is owned by the account running OpenClaw, use chmod 700 on it and retry.`,
+        { cause: error },
+      );
+    }
+    throw error;
   }
   // Sweep only after private-store writes have succeeded.
   await sweepCliImageRoot(imageRoot);
