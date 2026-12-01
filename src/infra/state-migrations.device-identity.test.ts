@@ -71,18 +71,22 @@ vi.mock("@openclaw/fs-safe", async (importOriginal) => {
       const read = stateRoot.read.bind(stateRoot);
       const remove = stateRoot.remove.bind(stateRoot);
       const create = stateRoot.create.bind(stateRoot);
-      stateRoot.create = async (...createArgs: Parameters<typeof stateRoot.create>) => {
-        if (createArgs[0] === archiveFault.beforeTargetCreate?.path) {
+      stateRoot.create = async (relativePath, data, options) => {
+        if (relativePath === archiveFault.beforeTargetCreate?.path) {
           const injected = archiveFault.beforeTargetCreate;
           archiveFault.beforeTargetCreate = undefined;
           injected.run();
         }
-        if (createArgs[0].endsWith("device.json.migrated")) {
+        if (relativePath.endsWith("device.json.migrated")) {
           const beforeCreate = archiveFault.beforeCreate;
           archiveFault.beforeCreate = undefined;
           beforeCreate?.();
         }
-        return await create(...createArgs);
+        // Narrow the input to select the matching fs-safe overload.
+        if (typeof data === "string" || Buffer.isBuffer(data)) {
+          return await create(relativePath, data, options);
+        }
+        return await create(relativePath, data, options);
       };
       stateRoot.open = async (...openArgs: Parameters<typeof stateRoot.open>) => {
         if (
