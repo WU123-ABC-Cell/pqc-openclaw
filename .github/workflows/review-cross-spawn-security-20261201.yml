@@ -1,0 +1,94 @@
+name: Cross-spawn security-fast verification
+
+on:
+  push:
+    branches: [review/cross-spawn-security-ci-20261201]
+    paths:
+      - .github/workflows/review-cross-spawn-security-20261201.yml
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+  CANDIDATE_SHA: "95099dfa754905fcc5df5995a746f53c90c6c169"
+  LOCK_SHA256: "00bf956b5a3f5decbf0cd92519086f20e3f5a6cab41df0a8aab688753c89e3fd"
+
+jobs:
+  security-fast:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      PRE_COMMIT_HOME: .cache/pre-commit-security-fast
+    steps:
+      - name: Check out reviewed product commit
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Verify checkout and lockfile
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          test "$actual" = "$CANDIDATE_SHA"
+          printf 'Product checkout %s\n' "$actual"
+          printf '%s  pnpm-lock.yaml\n' "$LOCK_SHA256" | sha256sum --check
+          printf 'Lockfile SHA-256 %s\n' "$LOCK_SHA256"
+
+      - name: Resolve Python runtime
+        id: setup-python
+        run: |
+          set -euo pipefail
+          python3 --version
+          version="$(python3 - <<'PY'
+          import platform
+          print(platform.python_version())
+          PY
+          )"
+          echo "python-version=${version}" >> "$GITHUB_OUTPUT"
+
+      - name: Install pre-commit
+        run: python3 -m pip install --disable-pip-version-check pre-commit==4.2.0
+
+      - name: Detect committed private keys
+        run: pre-commit run --config "${PRE_COMMIT_CONFIG_PATH:-.pre-commit-config.yaml}" --all-files detect-private-key
+
+      - name: Audit changed GitHub workflows with zizmor
+        env:
+          BASE_SHA: ""
+        run: |
+          set -euo pipefail
+
+          if [ -z "${BASE_SHA:-}" ] || [ "${BASE_SHA}" = "0000000000000000000000000000000000000000" ]; then
+            echo "No usable base SHA detected; skipping zizmor."
+            exit 0
+          fi
+
+          if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            echo "Base SHA ${BASE_SHA} is unavailable; skipping zizmor."
+            exit 0
+          fi
+
+          mapfile -t workflow_files < <(
+            git diff --name-only "${BASE_SHA}" HEAD -- '.github/workflows/*.yml' '.github/workflows/*.yaml'
+          )
+          if [ "${#workflow_files[@]}" -eq 0 ]; then
+            echo "No workflow changes detected; skipping zizmor."
+            exit 0
+          fi
+
+          printf 'Auditing workflow files:\n%s\n' "${workflow_files[@]}"
+          pre-commit run --config "${PRE_COMMIT_CONFIG_PATH:-.pre-commit-config.yaml}" zizmor --files "${workflow_files[@]}"
+
+      - name: Setup Node.js
+        env:
+          REQUESTED_NODE_VERSION: "24.x"
+        run: |
+          set -euo pipefail
+          source .github/actions/setup-pnpm-store-cache/ensure-node.sh
+          openclaw_ensure_node "$REQUESTED_NODE_VERSION"
+
+      - name: Audit production dependencies
+        run: node scripts/pre-commit/pnpm-audit-prod.mjs --audit-level=high
