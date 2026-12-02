@@ -6,6 +6,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as boundaryFileRead from "../infra/boundary-file-read.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { makeTempWorkspace, writeWorkspaceFile } from "../test-helpers/workspace.js";
 import {
@@ -1066,29 +1067,32 @@ describe("loadWorkspaceBootstrapFiles", () => {
     });
 
     const agentsPath = path.join(tempDir, DEFAULT_AGENTS_FILENAME);
-    const originalLstat = syncFs.promises.lstat.bind(syncFs.promises);
-    let agentsLstatAttempts = 0;
-    const lstatSpy = vi.spyOn(syncFs.promises, "lstat").mockImplementation((async (
-      target: unknown,
-      options?: unknown,
-    ) => {
-      if (String(target) === agentsPath && ++agentsLstatAttempts === 1) {
-        throw Object.assign(new Error("Unknown system error -11: lstat"), {
-          code: "EAGAIN",
-          errno: -11,
-        });
-      }
-      return await originalLstat(target as never, options as never);
-    }) as typeof syncFs.promises.lstat);
+    const open = boundaryFileRead.openRootFileFollowingParents;
+    let agentsOpenAttempts = 0;
+    const openSpy = vi
+      .spyOn(boundaryFileRead, "openRootFileFollowingParents")
+      .mockImplementation(async (params) => {
+        if (params.absolutePath === agentsPath && ++agentsOpenAttempts === 1) {
+          return {
+            ok: false,
+            reason: "validation",
+            error: Object.assign(new Error("Unknown system error -11: boundary resolution"), {
+              code: "EAGAIN",
+              errno: -11,
+            }),
+          };
+        }
+        return await open(params);
+      });
 
     try {
       const files = await loadWorkspaceBootstrapFiles(tempDir);
-      expect(agentsLstatAttempts).toBe(2);
+      expect(agentsOpenAttempts).toBe(2);
       const agents = files.find((file) => file.name === DEFAULT_AGENTS_FILENAME);
       expect(agents?.missing).toBe(false);
       expect(agents?.content).toContain("boundary retry");
     } finally {
-      lstatSpy.mockRestore();
+      openSpy.mockRestore();
     }
   });
 
