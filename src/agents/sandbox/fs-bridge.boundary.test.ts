@@ -8,7 +8,6 @@ import {
   createSandbox,
   createSandboxFsBridge,
   expectMkdirpAllowsExistingDirectory,
-  findCallByDockerArg,
   installFsBridgeTestHarness,
   mockedExecDockerRaw,
   withTempDir,
@@ -54,10 +53,11 @@ describe("sandbox fs bridge boundary validation", () => {
         }),
       });
 
-      await expect(bridge.mkdirp({ filePath: "memory/kemik" })).rejects.toThrow(
-        /cannot create directories/i,
-      );
-      expect(findCallByDockerArg(1, "mkdirp")).toBeUndefined();
+      await expect(bridge.mkdirp({ filePath: "memory/kemik" })).rejects.toMatchObject({
+        code: "not-file",
+      });
+      expect(mockedExecDockerRaw).not.toHaveBeenCalled();
+      expect(await fs.readFile(filePath, "utf8")).toBe("not a directory");
     });
   });
 
