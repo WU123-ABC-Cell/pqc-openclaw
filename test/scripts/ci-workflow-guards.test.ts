@@ -4370,14 +4370,20 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
     const dispatchRemainder = workflow.jobs["check-lint-dispatch-remainder"];
 
     expect(checkShardRun).toContain('if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then');
-    expect(checkShardRun).toContain("lint_args=(--split-core --threads=1 --partition=1/2)");
+    expect(checkShardRun).toContain("lint_args=(--split-core --threads=1 --partition=1/3)");
     expect(checkShardRun).toContain('elif [ "$(nproc)" -lt 8 ]; then');
     expect(checkShardRun).toContain("lint_args=(--split-core --threads=1)");
     expect(checkShardRun).toContain('pnpm lint "${lint_args[@]}"');
     expect(checkShardRun).toContain('node scripts/run-oxlint-shards.mjs "${lint_args[@]}"');
     expect(dispatchRemainder.if).toContain("github.event_name == 'workflow_dispatch'");
-    expect(dispatchRemainder.steps.at(-1).run).toBe(
-      "node scripts/run-oxlint-shards.mjs --split-core --threads=1 --partition=2/2",
+    expect(dispatchRemainder.strategy).toEqual({
+      "fail-fast": false,
+      matrix: { partition: [2, 3] },
+    });
+    const remainderStep = dispatchRemainder.steps.at(-1);
+    expect(remainderStep.env).toEqual({ OXLINT_PARTITION: "${{ matrix.partition }}" });
+    expect(remainderStep.run).toBe(
+      'node scripts/run-oxlint-shards.mjs --split-core --threads=1 --partition="$OXLINT_PARTITION/3"',
     );
     expect(workflow.jobs["ci-gate"].needs).toContain("check-lint-dispatch-remainder");
   });

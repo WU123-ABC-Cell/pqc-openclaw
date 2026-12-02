@@ -256,7 +256,7 @@ async function verifyInstalledWindowsFsSafeBinding(
   );
   const expectedVersion = manifest?.optionalDependencies?.[nativePackage];
   if (!expectedVersion) {
-    return;
+    return undefined;
   }
   // npm may succeed after skipping optional dependencies. The staged package
   // must resolve the same native entry as the bundled runtime before activation.
@@ -267,7 +267,7 @@ async function verifyInstalledWindowsFsSafeBinding(
       path.basename(binding) === "fs-safe-native.node" &&
       (await readPackageVersion(path.dirname(binding))) === expectedVersion
     ) {
-      return;
+      return undefined;
     }
   } catch {
     // Missing or unresolvable native dependencies leave the current install active.
