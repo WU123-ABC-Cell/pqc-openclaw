@@ -1,0 +1,46 @@
+name: Workspace bootstrap retry verification
+
+on:
+  push:
+    branches: [review/workspace-bootstrap-retry-ci-20261202]
+    paths:
+      - .github/workflows/review-workspace-bootstrap-retry-20261202.yml
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+  CANDIDATE_SHA: "d1c194d30d913d0847cffb1245dd52a021387bf5"
+
+jobs:
+  workspace-retry:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out reviewed product commit
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Verify checkout
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          test "$actual" = "$CANDIDATE_SHA"
+          printf 'Product checkout %s\n' "$actual"
+
+      - name: Setup Node environment
+        uses: ./.github/actions/setup-node-env
+        with:
+          install-bun: "false"
+          use-actions-cache: "true"
+
+      - name: Run workspace bootstrap retry cases
+        env:
+          OPENCLAW_VITEST_MAX_WORKERS: "1"
+        run: |
+          set -euo pipefail
+          node scripts/run-vitest.mjs run src/agents/workspace.test.ts --project agents-core -t 'retries a transient (bootstrap read|boundary-resolution failure|open failure)|marks a bootstrap file missing after transient read retries are exhausted' --reporter=verbose
