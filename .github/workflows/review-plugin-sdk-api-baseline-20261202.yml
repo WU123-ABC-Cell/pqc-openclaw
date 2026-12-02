@@ -1,0 +1,43 @@
+name: Plugin SDK API baseline verification
+
+on:
+  push:
+    branches: [review/plugin-sdk-api-baseline-ci-20261202]
+    paths:
+      - .github/workflows/review-plugin-sdk-api-baseline-20261202.yml
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+  CANDIDATE_SHA: "62b9870882636b7b1914c56f25d731aefdebbf29"
+
+jobs:
+  check-plugin-sdk-api-baseline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out reviewed product commit
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Verify checkout
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          test "$actual" = "$CANDIDATE_SHA"
+          printf 'Product checkout %s\n' "$actual"
+
+      - name: Setup Node environment
+        uses: ./.github/actions/setup-node-env
+        with:
+          install-bun: "false"
+          sticky-disk: "false"
+          use-actions-cache: "true"
+
+      - name: Validate Plugin SDK API manifest
+        run: pnpm run plugin-sdk:api:check
