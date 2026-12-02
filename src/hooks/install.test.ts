@@ -292,14 +292,13 @@ describe("installHooksFromPath archives", () => {
       name: "tar",
       fileName: "traversal.tar",
       contents: tarTraversalBuffer,
-      expectedDetail: "escapes destination",
+      expectedDetail: "archive-entry-path-invalid",
     },
   ])("rejects $name archives with traversal entries", async (tc) => {
-    const { result } = await installArchiveFixture({
-      fileName: tc.fileName,
-      contents: tc.contents,
-    });
+    const { fixture, result } = await installArchiveFixture(tc);
     expectInstallFailureContains(result, ["failed to extract archive", tc.expectedDetail]);
+    expect(fs.readdirSync(fixture.stateDir)).toEqual([]);
+    expect(runCommandWithTimeoutMock).not.toHaveBeenCalled();
   });
 
   it.each([
