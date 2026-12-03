@@ -1,0 +1,46 @@
+name: ZIP destination boundary verification
+
+on:
+  push:
+    branches: [review/zip-destination-boundary-ci-20261203]
+    paths:
+      - .github/workflows/review-zip-destination-boundary-20261203.yml
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+  CANDIDATE_SHA: "aa045e2e2caf3ff1c71ec40cd63cb8ce5dbfbd0a"
+
+jobs:
+  zip-destination:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out reviewed product commit
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Verify checkout
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          test "$actual" = "$CANDIDATE_SHA"
+          printf 'Product checkout %s\n' "$actual"
+
+      - name: Setup Node environment
+        uses: ./.github/actions/setup-node-env
+        with:
+          install-bun: "false"
+          use-actions-cache: "true"
+
+      - name: Run ZIP destination and archive cases
+        env:
+          OPENCLAW_VITEST_MAX_WORKERS: "1"
+        run: |
+          set -euo pipefail
+          node scripts/run-vitest.mjs run src/infra/archive.test.ts --project infra -t 'extracts .(zip|tar). archives|extracts a valid zip at the entry count limit|rejects a valid zip above the entry count limit|rejects overwriting an existing hardlinked ZIP destination' --reporter=verbose
