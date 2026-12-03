@@ -51,6 +51,13 @@ describe("readMemoryFile", () => {
         text: "",
         path: path.relative(workspaceDir, nonDirectoryParentPath).replace(/\\/g, "/"),
       });
+      await expect(
+        readMemoryFile({
+          workspaceDir,
+          extraPaths: [extraDir],
+          relPath: path.join(extraDir, "note.md", "child.txt"),
+        }),
+      ).rejects.toThrow("path required");
     } finally {
       await fs.rm(tmpRoot, { recursive: true, force: true });
     }

@@ -1,5 +1,6 @@
 // Memory Host SDK helper module supports fs utils behavior.
 import { configureFsSafeNative } from "@openclaw/fs-safe/config";
+export { FsSafeError } from "@openclaw/fs-safe/errors";
 export { root } from "@openclaw/fs-safe/root";
 export { isPathInside, isPathInsideWithRealpath } from "@openclaw/fs-safe/path";
 export {

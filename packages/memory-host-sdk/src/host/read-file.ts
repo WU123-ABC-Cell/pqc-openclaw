@@ -9,6 +9,7 @@ import {
 } from "./config-utils.js";
 import {
   assertNoSymlinkParents,
+  FsSafeError,
   isFileMissingError,
   isPathInside,
   isPathInsideWithRealpath,
@@ -26,28 +27,29 @@ import { retryTransientMemoryRead } from "./read-retry.js";
 
 // Secure markdown memory-file reader for workspace and configured extra paths.
 
-/** Check that an absolute path stays inside an allowed extra directory without symlink escapes. */
-async function isAllowedAdditionalDirectoryPath(
+/** Classify an extra memory path after checking directory and symlink boundaries. */
+async function classifyAdditionalDirectoryPath(
   additionalPath: string,
   absPath: string,
-): Promise<boolean> {
+): Promise<"allowed" | "missing" | "denied"> {
   if (!isPathInside(additionalPath, absPath)) {
-    return false;
+    return "denied";
   }
   try {
     await assertNoSymlinkParents({ rootDir: additionalPath, targetPath: absPath });
-  } catch {
-    return false;
+  } catch (err) {
+    // A non-directory ancestor means the requested file cannot exist.
+    return err instanceof FsSafeError && err.code === "not-file" ? "missing" : "denied";
   }
   if (!isPathInsideWithRealpath(additionalPath, absPath)) {
     try {
       await fs.lstat(absPath);
     } catch (err) {
-      return isFileMissingError(err);
+      return isFileMissingError(err) ? "missing" : "denied";
     }
-    return false;
+    return "denied";
   }
-  return true;
+  return "allowed";
 }
 
 /** Return true when a file vanished after path validation but before content read. */
@@ -80,6 +82,9 @@ export async function readMemoryFile(params: {
   const absPath = path.isAbsolute(rawPath)
     ? path.resolve(rawPath)
     : path.resolve(params.workspaceDir, rawPath);
+  if (!absPath.endsWith(".md")) {
+    throw new Error("path required");
+  }
   const relPath = path.relative(params.workspaceDir, absPath).replace(/\\/g, "/");
   const inWorkspace = relPath.length > 0 && !relPath.startsWith("..") && !path.isAbsolute(relPath);
   const allowedWorkspace = inWorkspace && isMemoryPath(relPath);
@@ -93,7 +98,11 @@ export async function readMemoryFile(params: {
           continue;
         }
         if (stat.isDirectory()) {
-          if (await isAllowedAdditionalDirectoryPath(additionalPath, absPath)) {
+          const status = await classifyAdditionalDirectoryPath(additionalPath, absPath);
+          if (status === "missing") {
+            return { text: "", path: relPath };
+          }
+          if (status === "allowed") {
             const candidateStat = await fs.lstat(absPath).catch(() => null);
             if (candidateStat?.isSymbolicLink()) {
               continue;
@@ -111,9 +120,6 @@ export async function readMemoryFile(params: {
     }
   }
   if (!allowedWorkspace && !allowedAdditional) {
-    throw new Error("path required");
-  }
-  if (!absPath.endsWith(".md")) {
     throw new Error("path required");
   }
   if (allowedWorkspace) {
