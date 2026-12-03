@@ -9,7 +9,9 @@ import {
   SessionWriteLockTimeoutError,
 } from "../agents/session-write-lock-error.js";
 import { drainSessionWriteLockStateForTest } from "../agents/session-write-lock.js";
+import { withTimeout } from "../infra/fs-safe.js";
 import { readSessionLockProcessStartTime } from "../infra/session-lock-file-inspection.js";
+import { createDeferred } from "../shared/deferred.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
 import {
   acquireSessionWriteLock,
@@ -239,40 +241,44 @@ describe("Plugin SDK session write-lock adapter", () => {
     const sessionFile = path.join(await fs.realpath(root), "session.jsonl");
     const held = await acquireSessionWriteLock({ sessionFile, timeoutMs: 500 });
     const lockPath = `${sessionFile}.lock`;
-    let observedContention: (() => void) | undefined;
-    const contention = new Promise<void>((resolve) => {
-      observedContention = resolve;
-    });
-    // fs-safe 0.5.2 polls contended sidecars via lstat/open descriptors, not
-    // readFile; observe contention at the lstat seam.
-    const originalLstat = fs.lstat.bind(fs);
-    const lstatSpy = vi.spyOn(fs, "lstat").mockImplementation((async (file, options) => {
-      if (file === lockPath) {
-        observedContention?.();
+    const ownerPayload = await fs.readFile(lockPath, "utf8");
+    const contention = createDeferred();
+    const open = fs.open.bind(fs);
+    // A successful open of the existing sidecar observes real contention.
+    const openSpy = vi.spyOn(fs, "open").mockImplementation(async (...args) => {
+      const handle = await open(...args);
+      if (args[0] === lockPath) {
+        contention.resolve();
       }
-      return await originalLstat(file, options as never);
-    }) as typeof fs.lstat);
+      return handle;
+    });
     const abort = new AbortController();
     const reason = new Error("stop requested");
-    try {
-      const pending = acquireSessionWriteLock({
-        sessionFile,
-        timeoutMs: Number.POSITIVE_INFINITY,
-        signal: abort.signal,
-      });
-      const rejected = expect(pending).rejects.toBe(reason);
-      await contention;
-      abort.abort(reason);
+    const pendingError = acquireSessionWriteLock({
+      sessionFile,
+      timeoutMs: Number.POSITIVE_INFINITY,
+      signal: abort.signal,
+    })
+      .then((unexpected) => unexpected.release())
+      .catch((error: unknown) => error);
 
-      await expect(fs.access(lockPath)).resolves.toBeUndefined();
+    try {
+      await withTimeout(contention.promise, 2_000, "observe lock contention");
+      abort.abort(reason);
+      await expect(withTimeout(pendingError, 2_000, "cancel lock acquisition")).resolves.toBe(
+        reason,
+      );
+      await expect(fs.readFile(lockPath, "utf8")).resolves.toBe(ownerPayload);
+
       await held.release();
-      await rejected;
       const successor = await acquireSessionWriteLock({ sessionFile, timeoutMs: 500 });
       await successor.release();
       await expect(fs.access(lockPath)).rejects.toMatchObject({ code: "ENOENT" });
     } finally {
-      lstatSpy.mockRestore();
+      abort.abort(reason);
+      openSpy.mockRestore();
       await held.release();
+      await withTimeout(pendingError, 2_000, "drain lock contender");
     }
   });
 
