@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import JSZip from "jszip";
 import * as tar from "tar";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createSuiteTempRootTracker } from "../test-helpers/temp-dir.js";
 import { withRealpathSymlinkRebindRace } from "../test-utils/symlink-rebind-race.js";
 import { createZipCentralDirectoryArchive } from "../test-utils/zip-central-directory-fixture.js";
@@ -243,50 +243,43 @@ describe("archive utils", () => {
   });
 
   it.runIf(process.platform !== "win32")(
-    "rejects zip extraction when a hardlink appears during destination verification",
+    "rejects overwriting an existing hardlinked ZIP destination and preserves both names",
     async () => {
       await withArchiveCase("zip", async ({ workDir, archivePath, extractDir }) => {
-        const outsideDir = path.join(workDir, "outside");
-        await fs.mkdir(outsideDir, { recursive: true });
-        const outsideAlias = path.join(outsideDir, "payload.bin");
-        const extractedPath = path.join(extractDir, "package", "payload.bin");
+        const packageDir = path.join(extractDir, "package");
+        const destination = path.join(packageDir, "payload.bin");
+        const existingAlias = path.join(packageDir, "retained.bin");
+        await fs.mkdir(packageDir);
+        await fs.writeFile(destination, "original bytes");
+        await fs.link(destination, existingAlias);
+        const before = await fs.stat(destination);
 
-        const zip = new JSZip();
-        zip.file("package/payload.bin", "owned");
-        await fs.writeFile(archivePath, await zip.generateAsync({ type: "nodebuffer" }));
-        const extractedRealPath = path.join(
-          await fs.realpath(extractDir),
-          "package",
-          "payload.bin",
+        await writePackageArchive({
+          ext: "zip",
+          workDir,
+          archivePath,
+          fileName: "payload.bin",
+          content: "archive bytes",
+        });
+        await expectRejectedCode(
+          extractArchive({
+            archivePath,
+            destDir: extractDir,
+            timeoutMs: ARCHIVE_EXTRACT_TIMEOUT_MS,
+          }),
+          /^(?:destination-symlink-traversal|hardlink)$/u,
         );
 
-        const realLstat = fs.lstat.bind(fs);
-        let linked = false;
-        const lstatSpy = vi.spyOn(fs, "lstat").mockImplementation(async (...args) => {
-          if (!linked && String(args[0]) === extractedRealPath) {
-            await fs.link(extractedRealPath, outsideAlias);
-            linked = true;
-          }
-          return await realLstat(...args);
-        });
-
-        try {
-          await expectRejectedCode(
-            extractArchive({
-              archivePath,
-              destDir: extractDir,
-              timeoutMs: ARCHIVE_EXTRACT_TIMEOUT_MS,
-            }),
-            /^(?:destination-symlink-traversal|hardlink)$/u,
-          );
-        } finally {
-          lstatSpy.mockRestore();
+        await expect(fs.readdir(extractDir)).resolves.toEqual(["package"]);
+        expect((await fs.readdir(packageDir)).toSorted()).toEqual(["payload.bin", "retained.bin"]);
+        for (const file of [destination, existingAlias]) {
+          await expect(fs.readFile(file, "utf8")).resolves.toBe("original bytes");
+          await expect(fs.stat(file)).resolves.toMatchObject({
+            dev: before.dev,
+            ino: before.ino,
+            nlink: 2,
+          });
         }
-
-        // The raced alias points at attacker-supplied archive bytes. Cleanup unlinks the owned
-        // destination; truncating the inode would instead mutate a path outside that boundary.
-        await expect(fs.readFile(outsideAlias, "utf8")).resolves.toBe("owned");
-        await expectPathMissing(extractedPath);
       });
     },
   );
