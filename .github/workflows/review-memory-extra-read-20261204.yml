@@ -1,0 +1,56 @@
+name: Extra memory read verification
+
+on:
+  push:
+    branches: [review/memory-extra-read-ci-20261204]
+    paths:
+      - .github/workflows/review-memory-extra-read-20261204.yml
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+  CANDIDATE_SHA: "819bece22fb5648ca2304e62c5789f653cfd6c03"
+
+jobs:
+  memory-read:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out reviewed product commit
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Verify checkout
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          test "$actual" = "$CANDIDATE_SHA"
+          printf 'Product checkout %s\n' "$actual"
+
+      - name: Setup Node environment
+        uses: ./.github/actions/setup-node-env
+        with:
+          install-bun: "false"
+          use-actions-cache: "true"
+
+      - name: Run the core unit-support shard
+        env:
+          OPENCLAW_VITEST_MAX_WORKERS: "2"
+          OPENCLAW_VITEST_SHARD_NAME: core-unit-support
+          OPENCLAW_NODE_TEST_CONFIGS_JSON: '["test/vitest/vitest.unit-support.config.ts"]'
+          NODE_OPTIONS: "--max-old-space-size=8192"
+        run: |
+          set -euo pipefail
+          node scripts/ci-run-node-test-shard.mjs
+
+      - name: Run memory extension read cases
+        env:
+          OPENCLAW_VITEST_MAX_WORKERS: "1"
+        run: |
+          set -euo pipefail
+          node scripts/run-vitest.mjs run --config test/vitest/vitest.extension-memory.config.ts extensions/memory-core/src/memory/manager.read-file.test.ts --reporter=verbose
