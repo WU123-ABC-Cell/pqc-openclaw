@@ -152,11 +152,12 @@ describe("legacy core audit log migration", () => {
 
   it("restores the captured archive prefix when an in-place scrub write fails", async () => {
     await withAuditMigrationFixture(async (audit) => {
-      const { raw: rawPath, source: sourcePath } = audit.config;
+      const { raw: rawPath, source: sourcePath, restore: restorePath } = audit.config;
       const originalRecord = configAuditRecord("scrub-write-marker");
-      const originalContent = `${JSON.stringify(originalRecord)}\n`;
-      await audit.write(sourcePath, originalContent);
-      const writeSpy = await failSecondScrubWrite(audit);
+      const original = Buffer.from(`${JSON.stringify(originalRecord)}\n`, "utf8");
+      await audit.write(sourcePath, original);
+      const originalStat = await fs.stat(sourcePath, { bigint: true });
+      const writeSpy = await failSecondScrubWrite(rawPath);
 
       let failed: Awaited<ReturnType<typeof audit.migrate>>;
       try {
@@ -165,12 +166,23 @@ describe("legacy core audit log migration", () => {
         writeSpy.mockRestore();
       }
 
-      expect(failed.warnings.join("\n")).toContain("restored it for Doctor retry");
-      await expect(fs.readFile(rawPath, "utf8")).resolves.toBe(originalContent);
+      expect(writeSpy.partialBytes).toBeGreaterThan(0);
+      expect(writeSpy.partialBytes).toBeLessThan(original.byteLength);
+      expect(failed.warnings.join("\n")).toContain(
+        "restored it for Doctor retry: Error: simulated scrub write failure",
+      );
+      await expect(fs.readFile(rawPath)).resolves.toEqual(original);
+      await expect(fs.stat(rawPath, { bigint: true })).resolves.toMatchObject({
+        dev: originalStat.dev,
+        ino: originalStat.ino,
+        size: originalStat.size,
+      });
+      await expect(fs.access(restorePath)).rejects.toMatchObject({ code: "ENOENT" });
       expect(audit.detect().hasLegacy).toBe(true);
 
       const recovered = await audit.migrate();
       expect(recovered.warnings).toEqual([]);
+      expect(audit.configRecords()).toHaveLength(1);
       await expect(fs.readFile(rawPath, "utf8")).resolves.not.toContain("scrub-write-marker");
       expect(audit.detect().hasLegacy).toBe(false);
     });

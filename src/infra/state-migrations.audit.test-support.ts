@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { constants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { vi } from "vitest";
@@ -194,37 +195,53 @@ export async function failChmodCall(
   });
 }
 
-export async function failSecondScrubWrite(fixture: AuditMigrationFixture) {
-  const prototype = await fileHandlePrototype<{
-    write(
-      buffer: Uint8Array,
-      offset: number,
-      length: number,
-      position: number | null,
-    ): Promise<{ bytesWritten: number; buffer: Uint8Array }>;
-  }>(fixture, "write-probe");
-  const original = Reflect.get(prototype, "write") as typeof prototype.write;
-  let calls = 0;
-  return vi.spyOn(prototype, "write").mockImplementation(async function (
-    this: typeof prototype,
-    buffer: Uint8Array,
-    offset: number,
-    length: number,
-    position: number | null,
-  ) {
-    calls += 1;
-    if (calls === 1) {
-      return await original.call(
-        this,
-        buffer,
-        offset,
-        Math.max(1, Math.floor(length / 2)),
-        position,
-      );
+export async function failSecondScrubWrite(rawPath: string) {
+  const canonicalRawPath = path.join(
+    await fs.realpath(path.dirname(rawPath)),
+    path.basename(rawPath),
+  );
+  const open = fs.open.bind(fs);
+  let restoreWrite: (() => void) | undefined;
+  let partialBytes = 0;
+  const openSpy = vi.spyOn(fs, "open").mockImplementation(async (...args) => {
+    const [file, flags] = args;
+    const handle = await open(...args);
+    if (
+      restoreWrite ||
+      typeof file !== "string" ||
+      path.resolve(file) !== canonicalRawPath ||
+      typeof flags !== "number" ||
+      (flags & (constants.O_WRONLY | constants.O_RDWR)) === 0
+    ) {
+      return handle;
     }
-    if (calls === 2) {
-      throw new Error("simulated scrub write failure");
-    }
-    return await original.call(this, buffer, offset, length, position);
+    const writable: {
+      write(
+        buffer: Uint8Array,
+        offset: number,
+        length: number,
+        position: number | null,
+      ): Promise<{ bytesWritten: number; buffer: Uint8Array }>;
+    } = handle;
+    const write = writable.write.bind(handle);
+    const writeSpy = vi
+      .spyOn(writable, "write")
+      .mockImplementationOnce(async (buffer, offset, length, position) => {
+        const result = await write(buffer, offset, Math.max(1, Math.floor(length / 2)), position);
+        partialBytes = result.bytesWritten;
+        return result;
+      })
+      .mockRejectedValueOnce(new Error("simulated scrub write failure"));
+    restoreWrite = () => writeSpy.mockRestore();
+    return handle;
   });
+  return {
+    get partialBytes() {
+      return partialBytes;
+    },
+    mockRestore() {
+      restoreWrite?.();
+      openSpy.mockRestore();
+    },
+  };
 }
