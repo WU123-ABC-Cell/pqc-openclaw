@@ -17,17 +17,6 @@ vi.mock("../utils.js", () => ({
   },
 }));
 
-function mockTrashContainer(...suffixes: string[]) {
-  let call = 0;
-  return vi.spyOn(fs, "mkdtempSync").mockImplementation((prefix) => {
-    const suffix = suffixes[call] ?? "secure";
-    call += 1;
-    const container = `${prefix}${suffix}`;
-    realMkdirSync(container, { recursive: true });
-    return container;
-  });
-}
-
 describe("browser trash", () => {
   let testRoot = "";
   let configDir = "";
@@ -44,9 +33,6 @@ describe("browser trash", () => {
     realMkdirSync(path.join(homeDir, ".Trash"), { recursive: true, mode: 0o700 });
     vi.spyOn(Date, "now").mockReturnValue(123);
     vi.spyOn(os, "homedir").mockReturnValue(homeDir);
-    vi.spyOn(fs.realpathSync, "native").mockImplementation((candidate) =>
-      realRealpathSyncNative(candidate),
-    );
   });
 
   afterEach(() => {
@@ -64,38 +50,46 @@ describe("browser trash", () => {
     return target;
   }
 
-  it("moves paths to a reserved user trash container without invoking a PATH-resolved command", async () => {
+  function expectMovedPath(moved: string, target: string, trashDir = path.join(homeDir, ".Trash")) {
+    expect(path.dirname(path.dirname(moved))).toBe(trashDir);
+    expect(path.basename(moved)).toBe(path.basename(target));
+    expect(fs.existsSync(target)).toBe(false);
+  }
+
+  it("moves files to a reserved user trash container without copying", async () => {
     const { movePathToTrash } = await import("./trash.js");
-    const mkdirSync = vi.spyOn(fs, "mkdirSync").mockImplementation(() => undefined);
-    const mkdtempSync = mockTrashContainer("secure");
-    const renameSync = vi.spyOn(fs, "renameSync").mockImplementation(() => undefined);
+    const mkdirSync = vi.spyOn(fs, "mkdirSync");
+    const mkdtempSync = vi.spyOn(fs, "mkdtempSync");
+    const renameSync = vi.spyOn(fs, "renameSync");
     const cpSync = vi.spyOn(fs, "cpSync");
     const rmSync = vi.spyOn(fs, "rmSync");
     const target = writeTrashTarget();
-    const expected = path.join(homeDir, ".Trash", "demo-123-secure", "demo");
 
-    await expect(movePathToTrash(target)).resolves.toBe(expected);
+    const moved = await movePathToTrash(target);
+    expectMovedPath(moved, target);
+    expect(fs.readFileSync(moved, "utf8")).toBe("demo");
     expect(mkdirSync).toHaveBeenCalledWith(path.join(homeDir, ".Trash"), {
       recursive: true,
       mode: 0o700,
     });
-    expect(mkdtempSync).toHaveBeenCalledWith(path.join(homeDir, ".Trash", "demo-123-"));
-    expect(renameSync).toHaveBeenCalledWith(target, expected);
+    expect(mkdtempSync).toHaveReturnedWith(path.dirname(moved));
+    expect(renameSync).toHaveBeenCalledWith(target, moved);
     expect(cpSync).not.toHaveBeenCalled();
     expect(rmSync).not.toHaveBeenCalled();
   });
 
   it("allows managed browser data under a configured state directory outside home and temp", async () => {
     const { movePathToTrash } = await import("./trash.js");
-    vi.spyOn(fs, "mkdirSync").mockImplementation(() => undefined);
-    mockTrashContainer("secure");
-    const renameSync = vi.spyOn(fs, "renameSync").mockImplementation(() => undefined);
+    const tempDir = path.join(testRoot, "runtime-temp");
+    realMkdirSync(tempDir);
+    vi.spyOn(os, "tmpdir").mockReturnValue(tempDir);
     const target = path.join(configDir, "browser", "constructor");
     realMkdirSync(target, { recursive: true });
-    const expected = path.join(homeDir, ".Trash", "constructor-123-secure", "constructor");
+    realWriteFileSync(path.join(target, "profile.json"), "profile");
 
-    await expect(movePathToTrash(target)).resolves.toBe(expected);
-    expect(renameSync).toHaveBeenCalledWith(target, expected);
+    const moved = await movePathToTrash(target);
+    expectMovedPath(moved, target);
+    expect(fs.readFileSync(path.join(moved, "profile.json"), "utf8")).toBe("profile");
   });
 
   it("does not authorize other configured-state paths", async () => {
@@ -136,28 +130,16 @@ describe("browser trash", () => {
 
   it("uses the resolved trash directory for reserved destinations", async () => {
     const { movePathToTrash } = await import("./trash.js");
-    vi.spyOn(fs, "mkdirSync").mockImplementation(() => undefined);
-    const resolvedHomeDir = path.join(testRoot, "real", "home", "test");
-    const resolvedTrashDir = path.join(resolvedHomeDir, ".Trash");
-    realMkdirSync(resolvedTrashDir, { recursive: true, mode: 0o700 });
-    vi.spyOn(fs.realpathSync, "native").mockImplementation((candidate) => {
-      const value = String(candidate);
-      if (value === homeDir) {
-        return resolvedHomeDir;
-      }
-      if (value === path.join(homeDir, ".Trash")) {
-        return resolvedTrashDir;
-      }
-      return realRealpathSyncNative(candidate);
-    });
-    const mkdtempSync = mockTrashContainer("secure");
-    const renameSync = vi.spyOn(fs, "renameSync").mockImplementation(() => undefined);
+    const homeAlias = path.join(testRoot, "home-alias");
+    fs.symlinkSync(homeDir, homeAlias, process.platform === "win32" ? "junction" : "dir");
+    vi.spyOn(os, "homedir").mockReturnValue(homeAlias);
+    const mkdtempSync = vi.spyOn(fs, "mkdtempSync");
     const target = writeTrashTarget();
-    const expected = path.join(resolvedTrashDir, "demo-123-secure", "demo");
 
-    await expect(movePathToTrash(target)).resolves.toBe(expected);
-    expect(mkdtempSync).toHaveBeenCalledWith(path.join(resolvedTrashDir, "demo-123-"));
-    expect(renameSync).toHaveBeenCalledWith(target, expected);
+    const moved = await movePathToTrash(target);
+    expectMovedPath(moved, target);
+    expect(fs.readFileSync(moved, "utf8")).toBe("demo");
+    expect(mkdtempSync).toHaveReturnedWith(path.dirname(moved));
   });
 
   it("refuses to trash filesystem roots", async () => {
@@ -194,18 +176,17 @@ describe("browser trash", () => {
   it("falls back to copy and remove when rename crosses filesystems", async () => {
     const { movePathToTrash } = await import("./trash.js");
     const exdev = Object.assign(new Error("cross-device"), { code: "EXDEV" });
-    vi.spyOn(fs, "mkdirSync").mockImplementation(() => undefined);
-    mockTrashContainer("secure");
-    vi.spyOn(fs, "renameSync").mockImplementation(() => {
+    vi.spyOn(fs, "renameSync").mockImplementationOnce(() => {
       throw exdev;
     });
-    const cpSync = vi.spyOn(fs, "cpSync").mockImplementation(() => undefined);
-    const rmSync = vi.spyOn(fs, "rmSync").mockImplementation(() => undefined);
+    const cpSync = vi.spyOn(fs, "cpSync");
+    const rmSync = vi.spyOn(fs, "rmSync");
     const target = writeTrashTarget();
-    const expected = path.join(homeDir, ".Trash", "demo-123-secure", "demo");
 
-    await expect(movePathToTrash(target)).resolves.toBe(expected);
-    expect(cpSync).toHaveBeenCalledWith(target, expected, {
+    const moved = await movePathToTrash(target);
+    expectMovedPath(moved, target);
+    expect(fs.readFileSync(moved, "utf8")).toBe("demo");
+    expect(cpSync).toHaveBeenCalledWith(target, moved, {
       recursive: true,
       force: false,
       errorOnExist: true,
@@ -219,33 +200,27 @@ describe("browser trash", () => {
     const copyCollision = Object.assign(new Error("copy exists"), {
       code: "ERR_FS_CP_EEXIST",
     });
-    vi.spyOn(fs, "mkdirSync").mockImplementation(() => undefined);
-    mockTrashContainer("first", "second");
+    const mkdtempSync = vi.spyOn(fs, "mkdtempSync");
     vi.spyOn(fs, "renameSync").mockImplementation(() => {
       throw exdev;
     });
-    const cpSync = vi
-      .spyOn(fs, "cpSync")
-      .mockImplementationOnce(() => {
-        throw copyCollision;
-      })
-      .mockImplementation(() => undefined);
-    const rmSync = vi.spyOn(fs, "rmSync").mockImplementation(() => undefined);
+    const cpSync = vi.spyOn(fs, "cpSync").mockImplementationOnce(() => {
+      throw copyCollision;
+    });
+    const rmSync = vi.spyOn(fs, "rmSync");
     const target = writeTrashTarget();
-    const first = path.join(homeDir, ".Trash", "demo-123-first", "demo");
-    const second = path.join(homeDir, ".Trash", "demo-123-second", "demo");
 
-    await expect(movePathToTrash(target)).resolves.toBe(second);
-    expect(cpSync).toHaveBeenNthCalledWith(1, target, first, {
-      recursive: true,
-      force: false,
-      errorOnExist: true,
-    });
-    expect(cpSync).toHaveBeenNthCalledWith(2, target, second, {
-      recursive: true,
-      force: false,
-      errorOnExist: true,
-    });
+    const moved = await movePathToTrash(target);
+    expectMovedPath(moved, target);
+    expect(fs.readFileSync(moved, "utf8")).toBe("demo");
+    const firstDestination = String(cpSync.mock.calls[0]?.[1]);
+    expect(mkdtempSync).toHaveNthReturnedWith(1, path.dirname(firstDestination));
+    expect(mkdtempSync).toHaveNthReturnedWith(2, path.dirname(moved));
+    expect(path.dirname(firstDestination)).not.toBe(path.dirname(moved));
+    expect(path.basename(firstDestination)).toBe(path.basename(target));
+    const copyOptions = { recursive: true, force: false, errorOnExist: true };
+    expect(cpSync).toHaveBeenNthCalledWith(1, target, firstDestination, copyOptions);
+    expect(cpSync).toHaveBeenNthCalledWith(2, target, moved, copyOptions);
     expect(rmSync).toHaveBeenCalledTimes(1);
     expect(Date.now).toHaveBeenCalledTimes(1);
   });
@@ -253,21 +228,22 @@ describe("browser trash", () => {
   it("retries with the same timestamp when the destination is created concurrently", async () => {
     const { movePathToTrash } = await import("./trash.js");
     const collision = Object.assign(new Error("exists"), { code: "EEXIST" });
-    vi.spyOn(fs, "mkdirSync").mockImplementation(() => undefined);
-    mockTrashContainer("first", "second");
-    const renameSync = vi
-      .spyOn(fs, "renameSync")
-      .mockImplementationOnce(() => {
-        throw collision;
-      })
-      .mockImplementation(() => undefined);
+    const mkdtempSync = vi.spyOn(fs, "mkdtempSync");
+    const renameSync = vi.spyOn(fs, "renameSync").mockImplementationOnce(() => {
+      throw collision;
+    });
     const target = writeTrashTarget();
-    const first = path.join(homeDir, ".Trash", "demo-123-first", "demo");
-    const second = path.join(homeDir, ".Trash", "demo-123-second", "demo");
 
-    await expect(movePathToTrash(target)).resolves.toBe(second);
-    expect(renameSync).toHaveBeenNthCalledWith(1, target, first);
-    expect(renameSync).toHaveBeenNthCalledWith(2, target, second);
+    const moved = await movePathToTrash(target);
+    expectMovedPath(moved, target);
+    expect(fs.readFileSync(moved, "utf8")).toBe("demo");
+    const firstDestination = String(renameSync.mock.calls[0]?.[1]);
+    expect(mkdtempSync).toHaveNthReturnedWith(1, path.dirname(firstDestination));
+    expect(mkdtempSync).toHaveNthReturnedWith(2, path.dirname(moved));
+    expect(path.dirname(firstDestination)).not.toBe(path.dirname(moved));
+    expect(path.basename(firstDestination)).toBe(path.basename(target));
+    expect(renameSync).toHaveBeenNthCalledWith(1, target, firstDestination);
+    expect(renameSync).toHaveBeenNthCalledWith(2, target, moved);
     expect(Date.now).toHaveBeenCalledTimes(1);
   });
 });
