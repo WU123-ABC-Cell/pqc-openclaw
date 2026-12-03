@@ -1,0 +1,46 @@
+name: Browser trash path verification
+
+on:
+  push:
+    branches: [review/browser-trash-path-ci-20261203]
+    paths:
+      - .github/workflows/review-browser-trash-path-20261203.yml
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+  CANDIDATE_SHA: "1b41f21460c9dc52ddf3205e5baa9ce6abae2257"
+
+jobs:
+  browser-trash:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out reviewed product commit
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Verify checkout
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          test "$actual" = "$CANDIDATE_SHA"
+          printf 'Product checkout %s\n' "$actual"
+
+      - name: Setup Node environment
+        uses: ./.github/actions/setup-node-env
+        with:
+          install-bun: "false"
+          use-actions-cache: "true"
+
+      - name: Run Browser trash, profile and Doctor cases
+        env:
+          OPENCLAW_VITEST_MAX_WORKERS: "1"
+        run: |
+          set -euo pipefail
+          node scripts/run-vitest.mjs run --config test/vitest/vitest.extension-browser.config.ts --reporter=verbose extensions/browser/src/browser/trash.test.ts extensions/browser/src/browser/profiles-service.test.ts extensions/browser/src/doctor-browser.test.ts
