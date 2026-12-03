@@ -811,7 +811,18 @@ describe("secret ref resolver", () => {
             },
           },
         ),
-      ).rejects.toThrow(/ACL verification unavailable on Windows/);
+      ).rejects.toMatchObject({
+        scope: "provider",
+        code: "SECRET_PROVIDER_UNAVAILABLE",
+        source: "file",
+        provider: "filemain",
+        cause: {
+          code: "permission-unverified",
+          message: expect.stringMatching(
+            /Windows descriptor ACL verification requires .*native helper/,
+          ),
+        },
+      });
     });
   });
 
