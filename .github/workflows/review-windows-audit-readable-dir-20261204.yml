@@ -1,0 +1,49 @@
+name: Windows filesystem audit verification
+
+on:
+  push:
+    branches: [review/windows-audit-readable-dir-ci-20261204]
+    paths:
+      - .github/workflows/review-windows-audit-readable-dir-20261204.yml
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+  CANDIDATE_SHA: "cbe0e7244eaf5831122479d7236fbe9d82d00ea3"
+
+jobs:
+  windows-audit-shard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out reviewed product commit
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Verify checkout
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          test "$actual" = "$CANDIDATE_SHA"
+          printf 'Product checkout %s\n' "$actual"
+
+      - name: Setup Node environment
+        uses: ./.github/actions/setup-node-env
+        with:
+          install-bun: "false"
+          use-actions-cache: "true"
+
+      - name: Run the core isolated unit shard
+        env:
+          OPENCLAW_VITEST_MAX_WORKERS: "2"
+          OPENCLAW_VITEST_SHARD_NAME: core-unit-fast-isolated
+          OPENCLAW_NODE_TEST_CONFIGS_JSON: '["test/vitest/vitest.unit-fast-isolated.config.ts"]'
+          NODE_OPTIONS: "--max-old-space-size=8192"
+        run: |
+          set -euo pipefail
+          node scripts/ci-run-node-test-shard.mjs
