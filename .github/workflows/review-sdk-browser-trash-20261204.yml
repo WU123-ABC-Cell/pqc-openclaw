@@ -1,0 +1,49 @@
+name: Plugin SDK shard verification
+
+on:
+  push:
+    branches: [review/sdk-browser-trash-ci-20261204]
+    paths:
+      - .github/workflows/review-sdk-browser-trash-20261204.yml
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+  CANDIDATE_SHA: "d43f541353bfad1ba1c878ef4c1858731621d28c"
+
+jobs:
+  plugin-sdk-shard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out reviewed product commit
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Verify checkout
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          test "$actual" = "$CANDIDATE_SHA"
+          printf 'Product checkout %s\n' "$actual"
+
+      - name: Setup Node environment
+        uses: ./.github/actions/setup-node-env
+        with:
+          install-bun: "false"
+          use-actions-cache: "true"
+
+      - name: Run the Plugin SDK shard
+        env:
+          OPENCLAW_VITEST_MAX_WORKERS: "2"
+          OPENCLAW_VITEST_SHARD_NAME: agentic-plugin-sdk
+          OPENCLAW_NODE_TEST_CONFIGS_JSON: '["test/vitest/vitest.plugin-sdk-light.config.ts","test/vitest/vitest.plugin-sdk.config.ts"]'
+          NODE_OPTIONS: "--max-old-space-size=8192"
+        run: |
+          set -euo pipefail
+          node scripts/ci-run-node-test-shard.mjs
