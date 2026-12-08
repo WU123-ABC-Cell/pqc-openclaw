@@ -62,7 +62,8 @@ export HOME="$testdir/home" XDG_CACHE_HOME="$testdir/xdg-cache"
 export OPENCLAW_HOME="$testdir/openclaw-home" OPENCLAW_STATE_DIR="$testdir/state"
 export OPENCLAW_CONFIG_PATH="$testdir/state/openclaw.json"
 export OPENCLAW_BUNDLED_PLUGINS_DIR="$testdir/empty-bundled"
-export NPM_CONFIG_USERCONFIG=/dev/null NPM_CONFIG_GLOBALCONFIG=/dev/null
+export NPM_CONFIG_USERCONFIG="$testdir/user.npmrc" NPM_CONFIG_GLOBALCONFIG="$testdir/global.npmrc"
+touch -- "$NPM_CONFIG_USERCONFIG" "$NPM_CONFIG_GLOBALCONFIG"
 export NPM_CONFIG_REGISTRY=https://registry.npmjs.org/ NPM_CONFIG_LOGLEVEL=http
 mkdir -p -- "$HOME" "$OPENCLAW_HOME" "$OPENCLAW_STATE_DIR" \
   "$OPENCLAW_BUNDLED_PLUGINS_DIR" "$testdir/workspace" "$testdir/transport"
