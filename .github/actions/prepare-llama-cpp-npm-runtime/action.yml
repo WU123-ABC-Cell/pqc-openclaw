@@ -1,0 +1,28 @@
+name: Prepare llama-cpp npm runtime
+description: Download and verify the pinned llama-cpp runtime before plugin packaging.
+outputs:
+  archive:
+    description: Absolute path to the verified archive
+    value: ${{ steps.download.outputs.archive }}
+  url:
+    description: Canonical immutable GitHub Release asset URL
+    value: ${{ steps.download.outputs.url }}
+runs:
+  using: composite
+  steps:
+    - name: Download pinned runtime archive
+      id: download
+      shell: bash
+      run: |
+        set -euo pipefail
+        version="3.19.1"
+        digest="9bbaac9b4f03b25bd4567d6f240936926d545e8dfe30cd1aaed7e0bec8c8eda2"
+        tag="llama-cpp-runtime-3.19.1-9bbaac9b4f03"
+        asset="node-llama-cpp-${version}-${digest}.tgz"
+        url="https://github.com/WU123-ABC-Cell/pqc-openclaw/releases/download/${tag}/${asset}"
+        dir="$(mktemp -d "${RUNNER_TEMP}/llama-cpp.XXXXXXXX")"
+        archive="${dir}/${asset}"
+        curl --fail --silent --show-error --location --retry 2 --max-time 180 \
+          --proto '=https' --proto-redir '=https' --output "${archive}" "${url}"
+        printf '%s  %s\n' "${digest}" "${archive}" | sha256sum --check
+        printf 'archive=%s\nurl=%s\n' "${archive}" "${url}" >> "${GITHUB_OUTPUT}"

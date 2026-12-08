@@ -7,11 +7,13 @@ on:
       - main
     paths:
       - ".github/workflows/plugin-npm-release.yml"
+      - ".github/actions/prepare-llama-cpp-npm-runtime/action.yml"
       - "extensions/**"
       - "package.json"
       - "scripts/generate-npm-package-lock.mjs"
       - "scripts/lib/npm-publish-plan.mjs"
       - "scripts/lib/npm-json-output.mjs"
+      - "scripts/lib/llama-cpp-npm-artifact.mjs"
       - "scripts/lib/release-version.mjs"
       - "scripts/lib/plugin-npm-package-manifest.mjs"
       - "scripts/lib/plugin-npm-release.ts"
@@ -340,7 +342,9 @@ jobs:
           sparse-checkout: |
             scripts/generate-npm-package-lock.mjs
             scripts/lib/npm-json-output.mjs
+            scripts/lib/llama-cpp-npm-artifact.mjs
             scripts/lib/plugin-npm-package-manifest.mjs
+            .github/actions/prepare-llama-cpp-npm-runtime/action.yml
           sparse-checkout-cone-mode: false
 
       - name: Overlay trusted packaging helper
@@ -352,6 +356,9 @@ jobs:
           cp \
             .release-tooling/scripts/lib/npm-json-output.mjs \
             scripts/lib/npm-json-output.mjs
+          cp \
+            .release-tooling/scripts/lib/llama-cpp-npm-artifact.mjs \
+            scripts/lib/llama-cpp-npm-artifact.mjs
           cp \
             .release-tooling/scripts/lib/plugin-npm-package-manifest.mjs \
             scripts/lib/plugin-npm-package-manifest.mjs
@@ -367,10 +374,18 @@ jobs:
           OPENCLAW_PLUGIN_NPM_PUBLISH_TAG: ${{ inputs.npm_dist_tag == 'extended-stable' && inputs.npm_dist_tag || '' }}
         run: bash scripts/plugin-npm-publish.sh --dry-run "${{ matrix.plugin.packageDir }}"
 
+      - name: Prepare llama-cpp runtime for preview
+        id: llama_runtime
+        if: matrix.plugin.packageName == '@openclaw/llama-cpp-provider'
+        uses: ./.release-tooling/.github/actions/prepare-llama-cpp-npm-runtime
+
       - name: Preview npm pack contents
         env:
+          PACKAGE_DIR: ${{ matrix.plugin.packageDir }}
+          OPENCLAW_LLAMA_CPP_NPM_RUNTIME_ARCHIVE: ${{ steps.llama_runtime.outputs.archive }}
+          OPENCLAW_LLAMA_CPP_NPM_RUNTIME_URL: ${{ steps.llama_runtime.outputs.url }}
           OPENCLAW_PLUGIN_NPM_PUBLISH_TAG: ${{ inputs.npm_dist_tag == 'extended-stable' && inputs.npm_dist_tag || '' }}
-        run: bash scripts/plugin-npm-publish.sh --pack-dry-run "${{ matrix.plugin.packageDir }}"
+        run: bash scripts/plugin-npm-publish.sh --pack-dry-run "${PACKAGE_DIR}"
 
       - name: Prepare immutable npm preflight artifact
         id: preflight_artifact
@@ -390,6 +405,8 @@ jobs:
           WORKFLOW_SHA: ${{ github.workflow_sha }}
           RUN_ID: ${{ github.run_id }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
+          OPENCLAW_LLAMA_CPP_NPM_RUNTIME_ARCHIVE: ${{ steps.llama_runtime.outputs.archive }}
+          OPENCLAW_LLAMA_CPP_NPM_RUNTIME_URL: ${{ steps.llama_runtime.outputs.url }}
           OPENCLAW_PLUGIN_NPM_PUBLISH_TAG: ${{ inputs.npm_dist_tag == 'extended-stable' && inputs.npm_dist_tag || '' }}
         run: |
           set -euo pipefail
@@ -1248,6 +1265,9 @@ jobs:
             scripts/lib/npm-json-output.mjs \
             .publication-target/scripts/lib/npm-json-output.mjs
           cp \
+            scripts/lib/llama-cpp-npm-artifact.mjs \
+            .publication-target/scripts/lib/llama-cpp-npm-artifact.mjs
+          cp \
             scripts/lib/plugin-npm-package-manifest.mjs \
             .publication-target/scripts/lib/plugin-npm-package-manifest.mjs
 
@@ -1273,11 +1293,18 @@ jobs:
             echo "already_published=false" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Prepare llama-cpp runtime for OIDC
+        id: llama_runtime
+        if: steps.publication_evidence.outputs.publish_route == 'npm-oidc' && steps.npm_package_version.outputs.already_published != 'true' && matrix.plugin.packageName == '@openclaw/llama-cpp-provider'
+        uses: ./.github/actions/prepare-llama-cpp-npm-runtime
+
       - name: Publish with trusted publisher
         if: steps.publication_evidence.outputs.publish_route == 'npm-oidc' && steps.npm_package_version.outputs.already_published != 'true'
         working-directory: .publication-target
         env:
           OPENCLAW_NPM_PUBLISH_AUTH_MODE: trusted-publisher
+          OPENCLAW_LLAMA_CPP_NPM_RUNTIME_ARCHIVE: ${{ steps.llama_runtime.outputs.archive }}
+          OPENCLAW_LLAMA_CPP_NPM_RUNTIME_URL: ${{ steps.llama_runtime.outputs.url }}
           OPENCLAW_PLUGIN_NPM_PUBLISH_TAG: ${{ inputs.npm_dist_tag == 'extended-stable' && inputs.npm_dist_tag || '' }}
         run: bash scripts/plugin-npm-publish.sh --publish "${{ matrix.plugin.packageDir }}"
 

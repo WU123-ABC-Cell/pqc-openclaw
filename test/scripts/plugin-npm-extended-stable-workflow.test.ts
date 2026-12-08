@@ -126,7 +126,15 @@ describe("plugin npm extended-stable workflow", () => {
       "scripts/lib/plugin-npm-package-manifest.mjs",
     );
 
+    expect(preflightCheckout.with?.["sparse-checkout"]).toContain(
+      ".github/actions/prepare-llama-cpp-npm-runtime/action.yml",
+    );
+    expect(preflightCheckout.with?.["sparse-checkout"]).toContain(
+      "scripts/lib/llama-cpp-npm-artifact.mjs",
+    );
+
     const expectedCopies = [
+      "scripts/lib/llama-cpp-npm-artifact.mjs",
       "scripts/generate-npm-package-lock.mjs",
       "scripts/lib/npm-json-output.mjs",
       "scripts/lib/plugin-npm-package-manifest.mjs",
@@ -138,6 +146,35 @@ describe("plugin npm extended-stable workflow", () => {
       expect(
         step(parsed.jobs?.publish_plugins_npm, "Overlay trusted OIDC packaging helper").run,
       ).toContain(helperPath);
+    }
+  });
+
+  it("feeds the trusted llama-cpp runtime to all packaging paths", () => {
+    const { jobs } = workflow();
+    const preview = jobs?.preview_plugin_pack;
+    const publish = jobs?.publish_plugins_npm;
+    const previewRuntime = step(preview, "Prepare llama-cpp runtime for preview");
+    const publishRuntime = step(publish, "Prepare llama-cpp runtime for OIDC");
+
+    expect(previewRuntime.uses).toBe(
+      "./.release-tooling/.github/actions/prepare-llama-cpp-npm-runtime",
+    );
+    expect(publishRuntime.uses).toBe("./.github/actions/prepare-llama-cpp-npm-runtime");
+    const packageCondition = "matrix.plugin.packageName == '@openclaw/llama-cpp-provider'";
+    expect(previewRuntime.if).toBe(packageCondition);
+    expect(publishRuntime.if).toContain(packageCondition);
+    expect(publishRuntime.if).toContain("publish_route == 'npm-oidc'");
+    expect(publishRuntime.if).toContain("already_published != 'true'");
+
+    for (const consumer of [
+      step(preview, "Preview npm pack contents"),
+      step(preview, "Prepare immutable npm preflight artifact"),
+      step(publish, "Publish with trusted publisher"),
+    ]) {
+      expect(consumer.env).toMatchObject({
+        OPENCLAW_LLAMA_CPP_NPM_RUNTIME_ARCHIVE: "${{ steps.llama_runtime.outputs.archive }}",
+        OPENCLAW_LLAMA_CPP_NPM_RUNTIME_URL: "${{ steps.llama_runtime.outputs.url }}",
+      });
     }
   });
 
