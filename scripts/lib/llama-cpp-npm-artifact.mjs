@@ -223,6 +223,51 @@ function requireHttps(url) {
   }
 }
 
+async function verifyImmutableGithubReleaseAsset(url, expectedName, expectedHash, expectedSize) {
+  const releasePath = /^\/([a-z0-9-]+)\/([a-z0-9_.-]+)\/releases\/download\/([^/]+)\/([^/]+)$/i;
+  const match = releasePath.exec(url.pathname);
+  if (
+    url.origin !== "https://github.com" ||
+    url.search ||
+    url.hash ||
+    !match ||
+    match[4] !== expectedName
+  ) {
+    throw new Error("Use the SHA-256-named asset URL from a public immutable GitHub Release");
+  }
+
+  const [, owner, repo, encodedTag] = match;
+  const tag = decodeURIComponent(encodedTag);
+  const api = `https://api.github.com/repos/${owner}/${repo}/releases/tags/${encodeURIComponent(tag)}`;
+  const response = await fetch(api, {
+    headers: { Accept: "application/vnd.github+json" },
+    redirect: "error",
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error(`Unable to verify the GitHub runtime release (HTTP ${response.status})`);
+  }
+
+  const release = await response.json();
+  if (release?.immutable !== true || release.draft !== false || release.tag_name !== tag) {
+    throw new Error("The llama-cpp runtime requires a published immutable GitHub Release");
+  }
+  if (
+    !Array.isArray(release.assets) ||
+    !release.assets.some(
+      (asset) =>
+        asset?.state === "uploaded" &&
+        asset.name === expectedName &&
+        asset.browser_download_url === url.href &&
+        asset.size === expectedSize &&
+        asset.digest === `sha256:${expectedHash}`,
+    )
+  ) {
+    throw new Error("GitHub runtime release asset metadata does not match the local archive");
+  }
+}
+
 async function verifyHostedArchive(url, expectedHash, expectedSize) {
   const signal = AbortSignal.timeout(90_000);
   let current = url;
@@ -268,13 +313,12 @@ export async function resolveLlamaCppNpmRuntimeUrl({ repoRoot, archive, runtimeU
   requireHttps(url);
   const bytes = fs.readFileSync(file);
   const sha256 = createHash("sha256").update(bytes).digest("hex");
-  if (
-    url.search ||
-    url.hash ||
-    !url.pathname.endsWith(`/${artifactName(versions.llama, sha256)}`)
-  ) {
-    throw new Error("The llama-cpp runtime URL must end in the SHA-256-named archive");
-  }
+  await verifyImmutableGithubReleaseAsset(
+    url,
+    artifactName(versions.llama, sha256),
+    sha256,
+    bytes.length,
+  );
   checkArchive(file, versions);
   await verifyHostedArchive(url, sha256, bytes.length);
   return url.href;
