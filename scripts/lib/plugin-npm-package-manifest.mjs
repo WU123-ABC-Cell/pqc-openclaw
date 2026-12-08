@@ -10,6 +10,7 @@ import {
   readNpmLockOverrides,
 } from "../generate-npm-package-lock.mjs";
 import { resolveNpmRunner } from "../npm-runner.mjs";
+import { resolveLlamaCppNpmRuntimeUrl } from "./llama-cpp-npm-artifact.mjs";
 import {
   listPluginNpmRuntimeBuildOutputs,
   resolvePluginNpmRuntimeBuildPlan,
@@ -585,6 +586,12 @@ export function resolveAugmentedPluginNpmPackageJson(params) {
         : {}),
     },
   };
+  if (params.llamaCppRuntimeUrl && plan.packageJson.name === "@openclaw/llama-cpp-provider") {
+    packageJson.optionalDependencies = {
+      ...packageJson.optionalDependencies,
+      "node-llama-cpp": params.llamaCppRuntimeUrl,
+    };
+  }
   if (shouldBundleDependencies(params.bundleDependencies, plan.packageJson)) {
     packageJson.bundledDependencies = listPackageRuntimeDependencyNames(packageJson);
     delete packageJson.bundleDependencies;
@@ -760,6 +767,7 @@ export function withAugmentedPluginNpmManifestForPackage(params, callback) {
     repoRoot,
     packageDir,
     bundleDependencies,
+    llamaCppRuntimeUrl: params.llamaCppRuntimeUrl,
   });
 
   if (
@@ -856,17 +864,29 @@ export function parseRunArgs(argv) {
   };
 }
 
-function main(argv = process.argv.slice(2)) {
+async function main(argv = process.argv.slice(2)) {
   const parsedArgs = parseRunArgs(argv);
   if (parsedArgs.help) {
     console.log(RUN_USAGE);
     return 0;
   }
   const { packageDir, command, args } = parsedArgs;
+  const repoRoot = process.cwd();
+  const packageJsonPath = resolvePackageJsonPath(resolvePackageDir(repoRoot, packageDir));
+  const manifest = fs.existsSync(packageJsonPath) ? readJsonFile(packageJsonPath) : undefined;
+  const llamaCppRuntimeUrl =
+    manifest?.name === "@openclaw/llama-cpp-provider"
+      ? await resolveLlamaCppNpmRuntimeUrl({
+          repoRoot,
+          archive: process.env.OPENCLAW_LLAMA_CPP_NPM_RUNTIME_ARCHIVE,
+          runtimeUrl: process.env.OPENCLAW_LLAMA_CPP_NPM_RUNTIME_URL,
+        })
+      : undefined;
   return withAugmentedPluginNpmManifestForPackage(
     {
       packageDir,
       bundleDependencies: process.env.OPENCLAW_PLUGIN_NPM_BUNDLE_DEPENDENCIES,
+      llamaCppRuntimeUrl,
     },
     ({ packageDir: cwd }) => {
       const result = spawnCommandSync(command, args, {
@@ -884,7 +904,7 @@ function main(argv = process.argv.slice(2)) {
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   try {
-    process.exitCode = main();
+    process.exitCode = await main();
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 1;

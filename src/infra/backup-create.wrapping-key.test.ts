@@ -17,9 +17,8 @@ async function listEntries(file: string): Promise<string[]> {
   const entries: string[] = [];
   await tar.t({
     file,
-    onentry: (entry) => {
+    onReadEntry: (entry) => {
       entries.push(entry.path);
-      entry.resume();
     },
   });
   return entries;

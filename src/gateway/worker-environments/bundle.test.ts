@@ -361,6 +361,40 @@ describe("worker bundle producer", () => {
     });
   });
 
+  it("reuses a verified archive and repairs a same-size cached payload mismatch", async () => {
+    await withTempDir({ prefix: "openclaw-worker-bundle-verify-" }, async (root) => {
+      const packageRoot = path.join(root, "package");
+      const cacheDir = path.join(root, "cache");
+      const original = "export const value = 1;\n";
+      await writeFixture(packageRoot, [["dist/entry.js", original]]);
+      const first = await createWorkerBundleProducer({ packageRoot, cacheDir }).prepare();
+      const cacheTime = new Date(10_000);
+      await fs.utimes(first.tarballPath, cacheTime, cacheTime);
+      const second = await createWorkerBundleProducer({ packageRoot, cacheDir }).prepare();
+      expect(second).toEqual(first);
+      expect((await fs.stat(second.tarballPath)).mtimeMs).toBe(cacheTime.getTime());
+
+      const fixtureRoot = path.join(root, "fixture");
+      await fs.mkdir(fixtureRoot);
+      await tar.extract({ file: first.tarballPath, cwd: fixtureRoot });
+      const entryPath = "dist/entry.js";
+      await fs.writeFile(path.join(fixtureRoot, entryPath), original.replace("1", "2"));
+      await tar.create(
+        {
+          cwd: fixtureRoot,
+          file: first.tarballPath,
+          gzip: true,
+          noMtime: true,
+          portable: true,
+        },
+        [entryPath, "openclaw.mjs", "package.json"],
+      );
+
+      const repaired = await createWorkerBundleProducer({ packageRoot, cacheDir }).prepare();
+      expect(repaired).toEqual(first);
+    });
+  });
+
   it("replaces a corrupt content-addressed cache entry", async () => {
     await withTempDir({ prefix: "openclaw-worker-bundle-corrupt-" }, async (root) => {
       const packageRoot = path.join(root, "package");

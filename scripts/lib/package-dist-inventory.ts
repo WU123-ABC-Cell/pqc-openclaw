@@ -6,6 +6,7 @@ import {
   collectPackageDistInventory,
   PACKAGE_DIST_INVENTORY_RELATIVE_PATH,
 } from "../../src/infra/package-dist-inventory.ts";
+import { FS_SAFE_ARCHIVE_PARSER_DIST_PATH } from "../runtime-postbuild-shared.mjs";
 
 export { LOCAL_BUILD_METADATA_DIST_PATHS } from "./local-build-metadata-paths.mjs";
 export { PACKAGE_DIST_INVENTORY_RELATIVE_PATH };
@@ -162,7 +163,9 @@ export async function writePackageDistInventoryForPublish(packageRoot: string): 
   ) {
     throw new Error("package manifest must pin the matching optional Windows x64 fs-safe binding");
   }
-  const inventory = await writePackageDistInventory(packageRoot);
+  const inventory = await writePackageDistInventory(packageRoot, [
+    FS_SAFE_ARCHIVE_PARSER_DIST_PATH,
+  ]);
   await writePackageInstallGuardMarker(packageRoot);
   return inventory;
 }

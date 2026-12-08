@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { constants as fsConstants, createWriteStream, type Stats } from "node:fs";
+import { constants as fsConstants, createWriteStream, type BigIntStats, type Stats } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -12,6 +12,7 @@ import {
   ArchiveSecurityError,
   extractArchive,
 } from "../infra/archive.js";
+import { toNodeArchiveStream } from "../infra/backup-create-stream.js";
 import { createBackupLinkCache } from "../infra/backup-volatile-stat-cache.js";
 import { formatErrorMessage as errorMessage } from "../infra/errors.js";
 import { root as fsSafeRoot } from "../infra/fs-safe.js";
@@ -128,6 +129,8 @@ function isWithin(candidate: string, root: string): boolean {
   );
 }
 
+type FleetArchivePathStat = Pick<Stats, "isFile" | "isDirectory" | "isSymbolicLink" | "size">;
+
 function remapArchivePath(
   entryPath: string,
   manifestPath: string,
@@ -147,6 +150,19 @@ function remapArchivePath(
     return relative ? path.posix.join("auth", relative) : "auth";
   }
   throw new Error(`Fleet backup encountered a path outside the cell roots: ${entryPath}`);
+}
+
+// Fleet restore expects each payload path to carry its own regular-file bytes.
+// tar v8 plans links from lstat before the archive header callback. Keep the
+// actual file identity for its open/read checks while suppressing link entries.
+function fleetArchiveLstat(file: string): Promise<Stats>;
+function fleetArchiveLstat(file: string, options?: { bigint: true }): Promise<Stats | BigIntStats>;
+async function fleetArchiveLstat(file: string, options?: { bigint: true }) {
+  const stat = await fs.lstat(file, options);
+  if (stat.isFile()) {
+    stat.nlink = typeof stat.nlink === "bigint" ? 1n : 1;
+  }
+  return stat;
 }
 
 export async function backupFleetCell(params: {
@@ -247,7 +263,7 @@ export async function backupFleetCell(params: {
   const maxEntries = params.maxEntries ?? FLEET_BACKUP_MAX_ENTRIES;
   try {
     await fs.writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 });
-    const filter = (entryPath: string, stat: Stats | tar.ReadEntry): boolean => {
+    const filter = (entryPath: string, stat: FleetArchivePathStat | tar.ReadEntry): boolean => {
       if (exceeded || tooManyEntries || leaseLost) {
         return false;
       }
@@ -299,20 +315,22 @@ export async function backupFleetCell(params: {
       }
       return true;
     };
+    const archiveOptions = {
+      gzip: true,
+      portable: true,
+      // v8 warns about vanished files by default. Refuse a partial archive.
+      strict: true,
+      preservePaths: true,
+      fs: { ...fs, lstat: fleetArchiveLstat },
+      // v7 uses linkCache instead of the v8 filesystem adapter.
+      linkCache: createBackupLinkCache(),
+      filter,
+      onWriteEntry: (entry: { path: string }) => {
+        entry.path = remapArchivePath(entry.path, manifestPath, dataTarget, authTarget);
+      },
+    };
     await pipeline(
-      tar.c(
-        {
-          gzip: true,
-          portable: true,
-          preservePaths: true,
-          linkCache: createBackupLinkCache(),
-          filter,
-          onWriteEntry: (entry) => {
-            entry.path = remapArchivePath(entry.path, manifestPath, dataTarget, authTarget);
-          },
-        },
-        [manifestPath, dataTarget, authTarget],
-      ),
+      toNodeArchiveStream(tar.c(archiveOptions, [manifestPath, dataTarget, authTarget])),
       // Stream to a same-directory temp path first: a killed process must not
       // leave a truncated file under the final archive name.
       createWriteStream(tempArchivePath, { flags: "wx", mode: 0o600 }),

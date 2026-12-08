@@ -18,7 +18,7 @@ import { useAutoCleanupTempDirTracker } from "./helpers/temp-dir.js";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 describe("collectSourcePackWorkspaceDependencyErrors", () => {
-  it("rejects the plain source pack that pnpm rewrites without bundling @openclaw/ai", () => {
+  it("rejects the plain source pack that pnpm rewrites without bundling @openclaw/ai", async () => {
     const rootDir = tempDirs.make("openclaw-source-pack-workspace-");
     const aiDir = path.join(rootDir, "packages", "ai");
     const packDir = path.join(rootDir, "pack");
@@ -70,7 +70,7 @@ describe("collectSourcePackWorkspaceDependencyErrors", () => {
     const filename = Array.isArray(packResult) ? packResult[0]?.filename : packResult.filename;
     expect(filename).toBeTruthy();
     const tarballPath = path.resolve(packDir, path.basename(filename ?? ""));
-    tar.x({ cwd: extractDir, file: tarballPath, sync: true });
+    await tar.extract({ cwd: extractDir, file: tarballPath });
 
     const packedPackageJson = JSON.parse(
       readFileSync(path.join(extractDir, "package", "package.json"), "utf8"),

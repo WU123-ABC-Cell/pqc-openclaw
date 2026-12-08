@@ -2,6 +2,8 @@
 import fs from "node:fs";
 import { dirname } from "node:path";
 
+export const FS_SAFE_ARCHIVE_PARSER_DIST_PATH = "dist/archive-parser.wasm";
+
 /**
  * Writes text only when contents changed and returns whether a write happened.
  */

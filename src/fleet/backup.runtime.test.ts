@@ -123,6 +123,10 @@ describe("fleet backup runtime", () => {
     const outside = path.join(root, "outside-secret");
     await fs.writeFile(outside, "must-not-archive");
     await fs.symlink(outside, path.join(record.dataDir, "outside-link"));
+    await fs.link(
+      path.join(record.dataDir, "state.txt"),
+      path.join(record.dataDir, "state-alias.txt"),
+    );
     const containers = containerMock();
     const result = await backupFleetCell({
       record,
@@ -134,20 +138,33 @@ describe("fleet backup runtime", () => {
     });
     expect((await fs.stat(result.archivePath)).mode & 0o777).toBe(0o600);
     expect(result.skippedSymlinks).toBe(1);
-    const entries: string[] = [];
-    const contents: string[] = [];
+    expect(result.fileCount).toBe(4);
+    const files: string[] = [];
     await tar.t({
       file: result.archivePath,
-      onentry: (entry) => {
-        entries.push(entry.path);
-        entry.on("data", (chunk) => contents.push(String(chunk)));
+      onReadEntry: (entry) => {
+        if (entry.type === "File") {
+          files.push(entry.path);
+        }
+        expect(entry.path).not.toBe("data/outside-link");
       },
     });
-    expect(entries).toEqual(
-      expect.arrayContaining(["manifest.json", "data/state.txt", "auth/secret.txt"]),
+    expect(files.toSorted()).toEqual([
+      "auth/secret.txt",
+      "data/state-alias.txt",
+      "data/state.txt",
+      "manifest.json",
+    ]);
+    const restored = path.join(root, "restored");
+    await fs.mkdir(restored);
+    await tar.x({ file: result.archivePath, cwd: restored, strict: true });
+    await expect(fs.readFile(path.join(restored, "data/state.txt"), "utf8")).resolves.toBe("state");
+    await expect(fs.readFile(path.join(restored, "data/state-alias.txt"), "utf8")).resolves.toBe(
+      "state",
     );
-    expect(entries).not.toContain("data/outside-link");
-    expect(contents.join("")).not.toContain("must-not-archive");
+    await expect(fs.readFile(path.join(restored, "auth/secret.txt"), "utf8")).resolves.toBe(
+      "secret",
+    );
     const leftovers = (await fs.readdir(path.dirname(result.archivePath))).filter((name) =>
       name.endsWith(".tmp"),
     );

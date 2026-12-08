@@ -4,6 +4,8 @@ set -euo pipefail
 
 usage() {
   echo "usage: bash scripts/plugin-npm-publish.sh [--dry-run|--pack|--pack-dry-run|--publish] <package-dir>"
+  echo "For llama-cpp, build the dependency archive with node scripts/lib/llama-cpp-npm-artifact.mjs <output-dir>."
+  echo "Set OPENCLAW_LLAMA_CPP_NPM_RUNTIME_ARCHIVE to the local file and OPENCLAW_LLAMA_CPP_NPM_RUNTIME_URL to its HTTPS URL."
 }
 
 if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then

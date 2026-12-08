@@ -1,5 +1,5 @@
 // Covers backup archive creation and verification filtering.
-import fsSync, { rmSync } from "node:fs";
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -31,9 +31,9 @@ import {
   formatBackupCreateSummary,
   type BackupCreateResult,
 } from "./backup-create.js";
+import { stageBackupSources } from "./backup-source-staging.js";
 import { writeTarArchiveWithRetry } from "./backup-tar-retry.js";
 import { isVolatileBackupPath } from "./backup-volatile-filter.js";
-import { createBackupVolatileStatCache } from "./backup-volatile-stat-cache.js";
 import { acquireGatewayLock } from "./gateway-lock.js";
 import { requireNodeSqlite } from "./node-sqlite.js";
 import { createSqliteAuditRecordStore } from "./sqlite-audit-record-store.js";
@@ -59,10 +59,8 @@ async function listArchiveEntries(archivePath: string): Promise<string[]> {
   const entries: string[] = [];
   await tar.t({
     file: archivePath,
-    gzip: true,
-    onentry: (entry) => {
+    onReadEntry: (entry) => {
       entries.push(entry.path);
-      entry.resume();
     },
   });
   return entries;
@@ -74,14 +72,12 @@ async function listArchiveEntryDetails(
   const entries: Array<{ path: string; linkpath?: string; type?: string }> = [];
   await tar.t({
     file: archivePath,
-    gzip: true,
-    onentry: (entry) => {
+    onReadEntry: (entry) => {
       entries.push({
         path: entry.path,
         ...(entry.linkpath ? { linkpath: entry.linkpath } : {}),
         ...(entry.type ? { type: entry.type } : {}),
       });
-      entry.resume();
     },
   });
   return entries;
@@ -527,45 +523,54 @@ describe("writeTarArchiveWithRetry", () => {
   });
 });
 
-describe("createBackupVolatileStatCache", () => {
-  it("lets tar filter a volatile file that disappears before lstat", async () => {
+describe("stageBackupSources", () => {
+  it("skips a volatile log that disappears after listing its directory", async () => {
     await withOpenClawTestState(
       {
         layout: "state-only",
-        prefix: "openclaw-backup-volatile-stat-cache-",
+        prefix: "openclaw-backup-volatile-disappearance-",
         scenario: "minimal",
       },
       async (state) => {
         const volatilePath = await state.writeText("logs/gateway.log", "live log\n");
         await state.writeText("settings.json", '{"keep":true}\n');
-        const archivePath = state.path("volatile-stat-cache.tar.gz");
-        const volatilePlan = { stateDirs: [state.stateDir] };
-        const statCache = createBackupVolatileStatCache(volatilePlan);
-        const getCachedStat = statCache.get.bind(statCache);
-        let removedBeforeStat = false;
-
-        statCache.get = (key: string) => {
-          if (path.resolve(key) === path.resolve(volatilePath)) {
-            rmSync(volatilePath, { force: true });
-            removedBeforeStat = true;
+        const logDir = path.dirname(volatilePath);
+        const readdir = fs.readdir.bind(fs) as (...args: unknown[]) => Promise<unknown>;
+        let removedAfterListing = false;
+        const readdirSpy = vi.spyOn(fs, "readdir").mockImplementation((async (
+          ...args: unknown[]
+        ) => {
+          const entries = await readdir(...args);
+          if (
+            !removedAfterListing &&
+            path.resolve(String(args[0])) === logDir &&
+            Array.isArray(entries) &&
+            entries.includes(path.basename(volatilePath))
+          ) {
+            await fs.rm(volatilePath);
+            removedAfterListing = true;
           }
-          return getCachedStat(key);
-        };
+          return entries;
+        }) as typeof fs.readdir);
 
-        await tar.c(
-          {
-            file: archivePath,
-            gzip: true,
-            portable: true,
-            preservePaths: true,
-            statCache,
-            filter: (entryPath) => !isVolatileBackupPath(entryPath, volatilePlan),
-          },
-          [state.stateDir],
-        );
+        const stagingDir = state.path("staged");
+        const volatilePlan = { stateDirs: [state.stateDir] };
+        try {
+          await stageBackupSources({
+            directory: stagingDir,
+            sources: [state.stateDir],
+            filter: () => true,
+            skipSource: (source) => isVolatileBackupPath(source, volatilePlan),
+            assertSafeRead: async () => {},
+          });
+          expect(removedAfterListing).toBe(true);
+        } finally {
+          readdirSpy.mockRestore();
+        }
 
+        const archivePath = state.path("volatile-disappearance.tar.gz");
+        await tar.create({ file: archivePath, gzip: true, cwd: stagingDir }, ["0"]);
         const entries = await listArchiveEntries(archivePath);
-        expect(removedBeforeStat).toBe(true);
         expect(entries.some((entry) => entry.endsWith("/settings.json"))).toBe(true);
         expect(entries.some((entry) => entry.endsWith("/logs/gateway.log"))).toBe(false);
       },
@@ -750,7 +755,7 @@ describe("createBackupArchive", () => {
           );
           expect(entries.some((entry) => entry.endsWith(".doctor-scrub-restore"))).toBe(false);
 
-          await tar.x({ file: result.archivePath, gzip: true, cwd: extractDir });
+          await tar.extract({ file: result.archivePath, cwd: extractDir });
           const archivedRaw = await fs.readFile(path.join(extractDir, rawEntry), "utf8");
           expect(archivedRaw).not.toContain(marker);
           expect(JSON.parse(archivedRaw.trim())).toMatchObject({
@@ -837,7 +842,7 @@ describe("createBackupArchive", () => {
             entries.find((entry) => entry.endsWith("/state/state/openclaw.sqlite")),
             "global state database entry",
           );
-          await tar.x({ file: result.archivePath, gzip: true, cwd: extractDir });
+          await tar.extract({ file: result.archivePath, cwd: extractDir });
           const sqlite = requireNodeSqlite();
           const archivedDb = new sqlite.DatabaseSync(path.join(extractDir, databaseEntry), {
             readOnly: true,
@@ -902,7 +907,7 @@ describe("createBackupArchive", () => {
           entries.find((entry) => entry.endsWith("/state/state/openclaw.sqlite")),
           "global state database entry",
         );
-        await tar.x({ file: result.archivePath, gzip: true, cwd: extractDir });
+        await tar.extract({ file: result.archivePath, cwd: extractDir });
         closeOpenClawStateDatabase();
 
         const restoredDatabasePath = path.join(extractDir, databaseEntry);
@@ -1003,7 +1008,7 @@ describe("createBackupArchive", () => {
             false,
           );
 
-          await tar.x({ file: result.archivePath, gzip: true, cwd: extractDir });
+          await tar.extract({ file: result.archivePath, cwd: extractDir });
           const sqlite = requireNodeSqlite();
           const archivedDb = new sqlite.DatabaseSync(path.join(extractDir, archivedDbEntry!), {
             readOnly: true,
@@ -1195,7 +1200,7 @@ describe("createBackupArchive", () => {
           ),
         ).toBe(false);
 
-        await tar.x({ file: result.archivePath, gzip: true, cwd: extractDir });
+        await tar.extract({ file: result.archivePath, cwd: extractDir });
         const extractedPath = path.join(extractDir, archivedDbEntry!);
         expect((await fs.stat(extractedPath)).mode & 0o777).toBe(0o600);
         expect((await fs.readFile(extractedPath)).includes(Buffer.from(deletedSecretMarker))).toBe(
@@ -1287,7 +1292,7 @@ describe("createBackupArchive", () => {
             backupVerifyCommand(runtime, { archive: result.archivePath }),
           ).resolves.toMatchObject({ ok: true });
 
-          await tar.x({ file: result.archivePath, gzip: true, cwd: extractDir });
+          await tar.extract({ file: result.archivePath, cwd: extractDir });
           const archivedDb = new sqlite.DatabaseSync(path.join(extractDir, archivedDbEntry!), {
             readOnly: true,
           });
@@ -1728,7 +1733,7 @@ describe("createBackupArchive", () => {
             ).toBe(false);
           }
 
-          await tar.x({ file: result.archivePath, gzip: true, cwd: extractDir });
+          await tar.extract({ file: result.archivePath, cwd: extractDir });
           const archivedDb = new sqlite.DatabaseSync(
             path.join(
               extractDir,
@@ -1837,7 +1842,7 @@ describe("createBackupArchive", () => {
         );
         expect(archivedDbEntry).toBeDefined();
 
-        await tar.x({ file: result.archivePath, gzip: true, cwd: extractDir });
+        await tar.extract({ file: result.archivePath, cwd: extractDir });
         const archivedPath = path.join(extractDir, archivedDbEntry!);
         expect((await fs.readFile(archivedPath)).includes(deletedValue)).toBe(false);
         const archivedDb = new sqlite.DatabaseSync(archivedPath, { readOnly: true });
@@ -2129,7 +2134,7 @@ describe("createBackupArchive", () => {
             backupVerifyCommand(runtime, { archive: result.archivePath }),
           ).resolves.toMatchObject({ ok: true });
 
-          await tar.x({ file: result.archivePath, gzip: true, cwd: extractDir });
+          await tar.extract({ file: result.archivePath, cwd: extractDir });
           for (const [entrySuffix, value] of [
             ["/state/plugins/dedicated/durable.sqlite", "plugin-state"],
             ["/state/plugins/dedicated/gateway.12345678.lock.sqlite", "producer-shaped-state"],
@@ -2297,7 +2302,7 @@ describe("createBackupArchive", () => {
             }),
           ]);
 
-          await tar.x({ file: result.archivePath, gzip: true, cwd: extractDir });
+          await tar.extract({ file: result.archivePath, cwd: extractDir });
           for (const archivedDbEntry of archivedDbEntries) {
             const archivedPath = path.join(extractDir, archivedDbEntry.path);
             expect((await fs.readFile(archivedPath)).includes(transientBlobMarker)).toBe(false);
@@ -2400,7 +2405,7 @@ describe("createBackupArchive", () => {
           expect(archivedDbEntries).toHaveLength(3);
           expect(archivedDbEntries.every((entry) => entry.type === "File")).toBe(true);
 
-          await tar.x({ file: result.archivePath, gzip: true, cwd: extractDir });
+          await tar.extract({ file: result.archivePath, cwd: extractDir });
           for (const archivedDbEntry of archivedDbEntries) {
             const archivedDb = new sqlite.DatabaseSync(
               path.join(extractDir, archivedDbEntry.path),
@@ -2744,7 +2749,7 @@ describe("createBackupArchive", () => {
           expect(emptyDbEntries).toHaveLength(1);
           expect(entries.some((entry) => entry.includes("/openclaw-state-db-"))).toBe(false);
 
-          await tar.x({ file: result.archivePath, gzip: true, cwd: extractDir });
+          await tar.extract({ file: result.archivePath, cwd: extractDir });
           const sqlite = requireNodeSqlite();
           const archivedDb = new sqlite.DatabaseSync(
             path.join(

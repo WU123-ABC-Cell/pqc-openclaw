@@ -1,7 +1,8 @@
 import fsSync, { createWriteStream, type Stats } from "node:fs";
 import fs from "node:fs/promises";
-import { Transform } from "node:stream";
+import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { sameFileIdentity } from "./fs-safe-advanced.js";
 
 const BACKUP_ARCHIVE_IDLE_TIMEOUT_MS = 5 * 60_000;
@@ -9,6 +10,14 @@ const BACKUP_ARCHIVE_IDLE_TIMEOUT_MS = 5 * 60_000;
 type DestroyableArchiveStream = (NodeJS.ReadableStream | AsyncIterable<Uint8Array>) & {
   destroy(error?: Error): unknown;
 };
+
+export function toNodeArchiveStream(
+  stream: DestroyableArchiveStream | globalThis.ReadableStream<Uint8Array>,
+): DestroyableArchiveStream {
+  return "getReader" in stream
+    ? Readable.fromWeb(stream as NodeReadableStream<Uint8Array>)
+    : stream;
+}
 
 export type BackupArchiveCleanupReceipt = {
   archivePath: string;

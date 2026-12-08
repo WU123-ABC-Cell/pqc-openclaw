@@ -204,7 +204,6 @@ async function listArchiveEntries(archivePath: string): Promise<ArchiveEntry[]> 
   const entries: ArchiveEntry[] = [];
   await tar.t({
     file: archivePath,
-    gzip: true,
     onReadEntry: (entry) => {
       entries.push({
         path: entry.path,
@@ -217,6 +216,40 @@ async function listArchiveEntries(archivePath: string): Promise<ArchiveEntry[]> 
   return entries;
 }
 
+async function readManifestEntry(
+  entry: {
+    size: number;
+    body?: AsyncIterable<Uint8Array>;
+    concat?: () => Promise<Buffer>;
+  },
+  limitError: Error,
+): Promise<Buffer> {
+  if (entry.size > MAX_MANIFEST_BYTES) {
+    throw limitError;
+  }
+  const body = entry.body;
+  if (!body) {
+    if (!entry.concat) {
+      throw new Error("Unable to read backup manifest entry.");
+    }
+    return await entry.concat();
+  }
+  const chunks: Buffer[] = [];
+  let length = 0;
+  for await (const chunk of body) {
+    length += chunk.byteLength;
+    if (length > MAX_MANIFEST_BYTES) {
+      throw limitError;
+    }
+    // The chunks can be views into tar's input buffers.
+    chunks.push(Buffer.from(chunk));
+  }
+  if (length !== entry.size) {
+    throw new Error("Backup manifest body size does not match its archive entry.");
+  }
+  return Buffer.concat(chunks, length);
+}
+
 async function extractManifest(params: {
   archivePath: string;
   manifestEntryPath: string;
@@ -225,17 +258,14 @@ async function extractManifest(params: {
   let manifestContentPromise: Promise<Buffer | Error> | undefined;
   await tar.t({
     file: params.archivePath,
-    gzip: true,
     filter: (entryPath) => entryPath === params.manifestEntryPath,
     onReadEntry: (entry) => {
-      manifestContentPromise =
-        entry.size > MAX_MANIFEST_BYTES
-          ? Promise.resolve(limitError)
-          : entry
-              .concat()
-              .catch((error: unknown) =>
-                error instanceof Error ? error : new Error(String(error)),
-              );
+      manifestContentPromise = readManifestEntry(entry, limitError).catch((error: unknown) =>
+        error instanceof Error ? error : new Error(String(error)),
+      );
+      // v8 waits for the body to be consumed before advancing. v7 ignores
+      // the callback result and the caller awaits the same promise below.
+      return manifestContentPromise;
     },
   });
 
@@ -648,7 +678,6 @@ async function verifySqliteSnapshots(params: {
     const sqliteEntriesByRawPath = new Map(sqliteEntries.map((entry) => [entry.raw, entry]));
     await tar.x({
       file: params.archivePath,
-      gzip: true,
       cwd: tempDir,
       strict: true,
       preserveOwner: false,

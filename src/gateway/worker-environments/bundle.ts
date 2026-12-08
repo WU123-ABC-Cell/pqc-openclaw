@@ -299,6 +299,11 @@ function manifestsMatch(
   );
 }
 
+type WorkerTarReadEntry = tar.ReadEntry & {
+  body?: AsyncIterable<Uint8Array>;
+  on?: unknown;
+};
+
 async function readTarballManifest(tarballPath: string): Promise<WorkerBundleManifestEntry[]> {
   const pending: Array<{
     path: string;
@@ -312,26 +317,44 @@ async function readTarballManifest(tarballPath: string): Promise<WorkerBundleMan
   await tar.list({
     file: tarballPath,
     strict: true,
-    onReadEntry(entry) {
+    onReadEntry(entry: WorkerTarReadEntry) {
       const hash = createHash("sha256");
-      const item = {
+      const item: (typeof pending)[number] = {
         path: entry.path,
         mode: entry.mode,
         headerSize: entry.size,
         actualSize: 0,
         type: entry.type,
-      } as (typeof pending)[number];
+      };
       pending.push(item);
-      entry.on("data", (chunk: Buffer) => {
+      const update = (chunk: Uint8Array) => {
         item.actualSize += chunk.byteLength;
         hash.update(chunk);
-      });
-      entry.on("end", () => {
+      };
+      const finish = () => {
         item.sha256 = hash.digest("hex");
-      });
-      entry.on("error", (error) => {
+      };
+      const recordError = (error: unknown) => {
         item.error = error instanceof Error ? error : new Error(String(error));
-      });
+      };
+      const body = entry.body;
+      if (body) {
+        // v8 advances to the next entry only after this callback settles.
+        const consume = async () => {
+          for await (const chunk of body) {
+            update(chunk);
+          }
+          finish();
+        };
+        return consume().catch(recordError);
+      }
+      // v7 resumes the entry when the callback returns, so subscribe now.
+      if (typeof entry.on === "function") {
+        entry.on("data", update);
+        entry.on("end", finish);
+        entry.on("error", recordError);
+      }
+      return undefined;
     },
   });
   const entries = pending.map((entry): WorkerBundleManifestEntry => {

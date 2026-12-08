@@ -14,7 +14,7 @@
     "p-map": "7.0.6",
     "pretty-ms": "9.3.0",
     "silk-wasm": "3.7.1",
-    "ws": "8.21.1",
+    "ws": "8.23.1",
     "zod": "4.6.6"
   },
   "devDependencies": {

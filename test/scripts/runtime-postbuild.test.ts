@@ -36,7 +36,22 @@ async function expectPathMissing(targetPath: string): Promise<void> {
   expect(Reflect.get(statError, "code")).toBe("ENOENT");
 }
 
+const archiveParserFixture = Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]);
+
+async function writeFsSafeBuildFixture(rootDir: string): Promise<void> {
+  const packageDir = path.join(rootDir, "node_modules", "@openclaw", "fs-safe");
+  const distDir = path.join(packageDir, "dist");
+  await fs.mkdir(distDir, { recursive: true });
+  await fs.writeFile(
+    path.join(packageDir, "package.json"),
+    JSON.stringify({ exports: { "./archive": "./dist/archive.js" } }),
+  );
+  await fs.writeFile(path.join(distDir, "archive.js"), "");
+  await fs.writeFile(path.join(distDir, "archive-parser.wasm"), archiveParserFixture);
+}
+
 async function writeExportHtmlBuildFixture(rootDir: string): Promise<void> {
+  await writeFsSafeBuildFixture(rootDir);
   const sourceDir = path.join(rootDir, "src", "auto-reply", "reply", "export-html");
   await fs.mkdir(sourceDir, { recursive: true });
   await fs.writeFile(path.join(sourceDir, "template.html"), "<html></html>\n", "utf8");
@@ -225,6 +240,7 @@ describe("runtime postbuild static assets", () => {
     const output = "assets/viewer-runtime.js";
     const distAsset = "dist/extensions/diffs/assets/viewer-runtime.js";
     const runtimeAsset = "dist-runtime/extensions/diffs/assets/viewer-runtime.js";
+    await writeFsSafeBuildFixture(rootDir);
 
     await fs.mkdir(path.join(rootDir, "extensions", "diffs", "assets"), { recursive: true });
     await fs.writeFile(
@@ -357,6 +373,7 @@ describe("runtime postbuild static assets", () => {
     const output = "assets/viewer-runtime.js";
     const distPluginDir = path.join(rootDir, "dist", "extensions", "diffs");
     const runtimeAsset = path.join(rootDir, "dist-runtime", "extensions", "diffs", output);
+    await writeFsSafeBuildFixture(rootDir);
 
     await fs.mkdir(path.join(distPluginDir, "assets"), { recursive: true });
     await fs.writeFile(path.join(distPluginDir, "index.js"), "export default {};\n", "utf8");
@@ -394,6 +411,7 @@ describe("runtime postbuild static assets", () => {
     const rootDir = createTempDir("openclaw-runtime-postbuild-");
     const warn = vi.fn();
     const output = "assets/viewer-runtime.js";
+    await writeFsSafeBuildFixture(rootDir);
 
     await fs.mkdir(path.join(rootDir, "extensions", "diffs"), { recursive: true });
     await fs.writeFile(
@@ -421,6 +439,9 @@ describe("runtime postbuild static assets", () => {
 
     expect(warn).not.toHaveBeenCalled();
     await expectPathMissing(path.join(rootDir, "dist", "extensions", "diffs", output));
+    await expect(fs.readFile(path.join(rootDir, "dist", "archive-parser.wasm"))).resolves.toEqual(
+      archiveParserFixture,
+    );
   });
 
   it("skips runtime overlay asset copies when the runtime extension root is absent", async () => {

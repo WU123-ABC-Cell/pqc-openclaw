@@ -60,7 +60,13 @@ describe("publish dist inventory", () => {
   it("prepares a publication using the matching optional Windows binding", async () => {
     const root = await createTempDirAsync("openclaw-publish-inventory-");
     await writePublishFixture(root, "0.12.0");
-    await expect(writePackageDistInventoryForPublish(root)).resolves.toContain("dist/index.js");
+    await expect(writePackageDistInventoryForPublish(root)).rejects.toThrow(
+      "missing required package dist assets: dist/archive-parser.wasm",
+    );
+    await fs.writeFile(path.join(root, "dist", "archive-parser.wasm"), "");
+    await expect(writePackageDistInventoryForPublish(root)).resolves.toContain(
+      "dist/archive-parser.wasm",
+    );
   });
 });
 

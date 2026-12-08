@@ -10,6 +10,7 @@ import YAML from "yaml";
 const ALLOWED_PATCHED_DEPENDENCIES = new Map([
   ["baileys@7.0.0-rc12", "patches/baileys@7.0.0-rc12.patch"],
   ["baileys@7.0.0-rc13", "patches/baileys@7.0.0-rc13.patch"],
+  ["cmake-js@8.0.0", "patches/cmake-js@8.0.0.patch"],
 ]);
 
 const ALLOWED_PATCH_FILES = new Set(["patches/.gitkeep", ...ALLOWED_PATCHED_DEPENDENCIES.values()]);

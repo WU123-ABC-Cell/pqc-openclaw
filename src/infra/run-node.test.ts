@@ -21,6 +21,7 @@ import {
   resolveRuntimePostBuildRequirement,
   runNodeMain,
 } from "../../scripts/run-node.mjs";
+import { FS_SAFE_ARCHIVE_PARSER_DIST_PATH } from "../../scripts/runtime-postbuild-shared.mjs";
 import { withTempDir } from "../test-helpers/temp-dir.js";
 
 const it = baseIt.extend<{ tmp: string }>({
@@ -152,6 +153,7 @@ async function writeRuntimePostBuildScaffold(tmp: string): Promise<void> {
   await writeProjectFiles(tmp, {
     [DIST_PLUGIN_SDK_CORE]: "export const core = true;\n",
     [DIST_CHANNEL_CATALOG]: '{"entries":[]}\n',
+    [FS_SAFE_ARCHIVE_PARSER_DIST_PATH]: "",
     [DIST_LEGACY_CLI_EXIT_COMPAT]: "export function hasMemoryRuntime() { return false; }\n",
     [DIST_LEGACY_CLI_EXIT_COMPAT_ALT]: "export function hasMemoryRuntime() { return false; }\n",
     [DIST_OPENCLAW_ALIAS_PACKAGE]:
@@ -162,6 +164,7 @@ async function writeRuntimePostBuildScaffold(tmp: string): Promise<void> {
     tmp,
     [
       DIST_CHANNEL_CATALOG,
+      FS_SAFE_ARCHIVE_PARSER_DIST_PATH,
       DIST_PLUGIN_SDK_CORE,
       DIST_LEGACY_CLI_EXIT_COMPAT,
       DIST_LEGACY_CLI_EXIT_COMPAT_ALT,
@@ -638,6 +641,7 @@ describe("run-node script", () => {
     await setupStampedProject(tmp, {
       files: {
         [DIST_CHANNEL_CATALOG]: '{"entries":[]}\n',
+        [FS_SAFE_ARCHIVE_PARSER_DIST_PATH]: "",
         [DIST_LEGACY_CLI_EXIT_COMPAT]: "export function hasMemoryRuntime() { return false; }\n",
         [DIST_LEGACY_CLI_EXIT_COMPAT_ALT]: "export function hasMemoryRuntime() { return false; }\n",
       },
@@ -1750,6 +1754,7 @@ describe("run-node script", () => {
       files: {
         [DIST_PLUGIN_SDK_CORE]: "export const core = true;\n",
         [DIST_CHANNEL_CATALOG]: '{"entries":[]}\n',
+        [FS_SAFE_ARCHIVE_PARSER_DIST_PATH]: "",
         [DIST_LEGACY_CLI_EXIT_COMPAT]: "export function hasMemoryRuntime() { return false; }\n",
         [DIST_LEGACY_CLI_EXIT_COMPAT_ALT]: "export function hasMemoryRuntime() { return false; }\n",
         [RUNTIME_POSTBUILD_STAMP]: '{"head":"abc123"}\n',
@@ -1919,6 +1924,7 @@ describe("run-node script", () => {
 
     for (const missingPath of [
       DIST_CHANNEL_CATALOG,
+      FS_SAFE_ARCHIVE_PARSER_DIST_PATH,
       DIST_LEGACY_CLI_EXIT_COMPAT,
       DIST_STABLE_ROOT_RUNTIME_ALIAS,
       DIST_LEGACY_ROOT_RUNTIME_COMPAT,

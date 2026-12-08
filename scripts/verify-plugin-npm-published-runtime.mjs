@@ -333,8 +333,8 @@ function listFiles(rootDir, prefix = "") {
   return files;
 }
 
-function readPackedPackage(tarballPath, extractDir) {
-  tar.x({ file: tarballPath, cwd: extractDir, sync: true });
+async function readPackedPackage(tarballPath, extractDir) {
+  await tar.extract({ file: tarballPath, cwd: extractDir });
   const packageDir = path.join(extractDir, "package");
   const packageJson = JSON.parse(fs.readFileSync(path.join(packageDir, "package.json"), "utf8"));
   const files = listFiles(packageDir);
@@ -385,7 +385,7 @@ async function verifyPublishedPluginRuntime(spec) {
     const tarballPath = await packPublishedPackage(spec, workingDir);
     const extractDir = path.join(workingDir, "extract");
     fs.mkdirSync(extractDir, { recursive: true });
-    const packedPackage = readPackedPackage(tarballPath, extractDir);
+    const packedPackage = await readPackedPackage(tarballPath, extractDir);
     const errors = collectPluginNpmPublishedRuntimeErrors({
       ...packedPackage,
       spec,

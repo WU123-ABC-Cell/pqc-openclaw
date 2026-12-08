@@ -1,0 +1,82 @@
+diff --git a/lib/dist.js b/lib/dist.js
+index 6bfbd32..effaf0f 100644
+--- a/lib/dist.js
++++ b/lib/dist.js
+@@ -127,8 +127,14 @@ class Dist {
+ 		const tarUrl = urljoin(self.externalPath, tarLocalPath)
+ 		log.http('DIST', '\t- ' + tarUrl)
+ 
+-		const sum = await this.downloader.downloadTgz(tarUrl, {
+-			hash: sums ? 'sha256' : null,
++		const expectedSum = sums?.find((entry) => entry.getPath === tarLocalPath)?.sum
++		if (sums && !expectedSum) {
++			throw new Error("SHA sum of file '" + tarLocalPath + "' is missing!")
++		}
++
++		await this.downloader.downloadTgz(tarUrl, {
++			hash: expectedSum ? 'sha256' : null,
++			sum: expectedSum,
+ 			cwd: self.internalPath,
+ 			strip: 1,
+ 			filter: function (entryPath) {
+@@ -139,10 +145,6 @@ class Dist {
+ 				return ext && ext.toLowerCase() === '.h'
+ 			},
+ 		})
+-
+-		if (sums) {
+-			testSum(sums, sum, tarLocalPath)
+-		}
+ 	}
+ 	async _downloadLibs(sums) {
+ 		const log = this.log
+diff --git a/lib/downloader.js b/lib/downloader.js
+index 6f14b20..5a02df4 100644
+--- a/lib/downloader.js
++++ b/lib/downloader.js
+@@ -1,7 +1,8 @@
+ 'use strict'
+ const crypto = require('crypto')
+ const { Readable } = require('node:stream')
+-const zlib = require('zlib')
++const os = require('node:os')
++const path = require('node:path')
+ const tar = require('tar')
+ const fs = require('fs')
+ const CMLog = require('./cmLog')
+@@ -78,16 +79,26 @@ class Downloader {
+ 		this.testSum(url, sum, options)
+ 		return sum
+ 	}
+-	async downloadTgz(url, options) {
+-		if (typeof options === 'string') {
+-			options.cwd = options
++	async downloadTgz(url, options = {}) {
++		const { hash, sum: expectedSum, ...extractOptions } = typeof options === 'string' ? { cwd: options } : options
++		const tempDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'cmake-js-'))
++		try {
++			const file = path.join(tempDir, 'download.tgz')
++			const stream = fs.createWriteStream(file, { flags: 'wx', mode: 0o600 })
++			const closed = new Promise((resolve) => stream.once('close', resolve))
++			let sum
++			try {
++				sum = await this.downloadToStream(url, stream, hash)
++			} finally {
++				stream.destroy()
++				await closed
++			}
++			this.testSum(url, sum, { hash, sum: expectedSum })
++			await tar.extract({ ...extractOptions, file })
++			return sum
++		} finally {
++			await fs.promises.rm(tempDir, { recursive: true, force: true })
+ 		}
+-		const gunzip = zlib.createGunzip()
+-		const extractor = tar.extract(options)
+-		gunzip.pipe(extractor)
+-		const sum = await this.downloadToStream(url, gunzip, options.hash)
+-		this.testSum(url, sum, options)
+-		return sum
+ 	}
+ 	testSum(url, sum, options) {
+ 		if (options.hash && sum && options.sum && options.sum !== sum) {

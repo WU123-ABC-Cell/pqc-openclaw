@@ -15,7 +15,10 @@ import {
   copyStaticExtensionAssetsToRuntimeOverlay,
   listStaticExtensionAssetOutputs,
 } from "./lib/static-extension-assets.mjs";
-import { writeTextFileIfChanged } from "./runtime-postbuild-shared.mjs";
+import {
+  FS_SAFE_ARCHIVE_PARSER_DIST_PATH,
+  writeTextFileIfChanged,
+} from "./runtime-postbuild-shared.mjs";
 import { stageBundledPluginRuntime } from "./stage-bundled-plugin-runtime.mjs";
 import { writeOfficialChannelCatalog } from "./write-official-channel-catalog.mjs";
 
@@ -314,11 +317,23 @@ function listLegacyRootRuntimeCompatOutputs(params = {}) {
 export function listCoreRuntimePostBuildOutputs(params = {}) {
   return [
     ...listOfficialChannelCatalogOutputs(),
+    FS_SAFE_ARCHIVE_PARSER_DIST_PATH,
     ...listExportHtmlTemplateOutputs(params),
     ...listStableRootRuntimeAliasOutputs(params),
     ...listLegacyRootRuntimeCompatOutputs(params),
     ...listLegacyCliExitCompatOutputs(params),
   ].toSorted((left, right) => left.localeCompare(right));
+}
+
+function copyFsSafeArchiveParser({ rootDir, fs: fsImpl = fs }) {
+  const resolveFromRoot = createRequire(path.join(rootDir, "package.json")).resolve;
+  const archiveEntry = resolveFromRoot("@openclaw/fs-safe/archive");
+  const output = path.join(rootDir, FS_SAFE_ARCHIVE_PARSER_DIST_PATH);
+  // The bundled archive module still resolves its WASM relative to the host dist.
+  const source = path.join(path.dirname(archiveEntry), path.basename(output));
+  assertRealOutputRoot(output, { fs: fsImpl });
+  fsImpl.mkdirSync(path.dirname(output), { recursive: true });
+  fsImpl.copyFileSync(source, output);
 }
 
 /** Builds deterministic browser globals from the pinned workspace packages. */
@@ -684,6 +699,7 @@ export function runRuntimePostBuild(params = {}) {
       `runtime-postbuild: ${phaseTimings.length} phases completed in ${totalMs}ms (slowest: ${slowest.label} ${slowest.durationMs}ms)`,
     );
   };
+  runPhase("fs-safe archive parser", () => copyFsSafeArchiveParser(phaseParams));
   runPhase("bundled plugin metadata", () => copyBundledPluginMetadata(phaseParams));
   runPhase("official channel catalog", () => writeOfficialChannelCatalog(phaseParams));
   runPhase("export HTML assets", () => copyExportHtmlTemplates(phaseParams));

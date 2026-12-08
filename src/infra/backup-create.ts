@@ -30,11 +30,14 @@ import {
   publishPreparedBackupArchive,
   type BackupArchivePublication,
 } from "./backup-archive-publication.js";
-import { removePreparedBackupArchive, writeArchiveStreamToFile } from "./backup-create-stream.js";
+import {
+  removePreparedBackupArchive,
+  toNodeArchiveStream,
+  writeArchiveStreamToFile,
+} from "./backup-create-stream.js";
 import { stageBackupSources } from "./backup-source-staging.js";
 import { writeTarArchiveWithRetry } from "./backup-tar-retry.js";
 import { isTransientSqliteBackupPath, isVolatileBackupPath } from "./backup-volatile-filter.js";
-import { createBackupLinkCache } from "./backup-volatile-stat-cache.js";
 import { createBackupWrappingKeyFilter } from "./backup-wrapping-key-filter.js";
 import { formatErrorMessage } from "./errors.js";
 import { sameFileIdentity } from "./fs-safe-advanced.js";
@@ -975,25 +978,27 @@ export async function createBackupArchive(
           },
           assertSafeRead: wrappingKeys.assertSafeRead,
         });
+        // Staging copies regular files independently, so tar never needs
+        // to preserve the input inode's hardlink relationships here.
+        const archiveStream = tar.c(
+          {
+            gzip: true,
+            portable: true,
+            preservePaths: true,
+            onWriteEntry: (entry) => {
+              entry.path = remapArchiveEntryPath({
+                entryPath: staged.sourcePaths.get(path.resolve(entry.path)) ?? entry.path,
+                manifestPath,
+                archiveRoot,
+                sourcePathRemaps,
+              });
+            },
+          },
+          staged.sources,
+        );
         const prepared = await writeArchiveStreamToFile({
           archivePath: attemptTempArchivePath,
-          archiveStream: tar.c(
-            {
-              gzip: true,
-              portable: true,
-              preservePaths: true,
-              linkCache: createBackupLinkCache(),
-              onWriteEntry: (entry) => {
-                entry.path = remapArchiveEntryPath({
-                  entryPath: staged.sourcePaths.get(path.resolve(entry.path)) ?? entry.path,
-                  manifestPath,
-                  archiveRoot,
-                  sourcePathRemaps,
-                });
-              },
-            },
-            staged.sources,
-          ),
+          archiveStream: toNodeArchiveStream(archiveStream),
           onPartialArchive: (partialArchive) => {
             publication.pendingCleanupArchives.push(partialArchive);
           },

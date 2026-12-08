@@ -12,7 +12,6 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { deflateRawSync, gzipSync } from "node:zlib";
-import * as tar from "tar";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   createPluginPublicationArtifact,
@@ -1282,7 +1281,7 @@ describe("plugin publication artifact", () => {
     );
   });
 
-  it("rejects regular-file paths that the consumer coerces into directories", () => {
+  it("rejects non-directory tar entries whose paths end in a slash", () => {
     const root = tempDir();
     const artifactDir = path.join(root, "artifact");
     const markerPath = path.join(root, "marker");
@@ -1299,27 +1298,10 @@ describe("plugin publication artifact", () => {
       ]),
     );
 
-    const consumerEntries: Array<{ path: string; size: number; type: string }> = [];
-    tar.t({
-      file: tarballPath,
-      onReadEntry: (entry) => {
-        consumerEntries.push({
-          path: entry.path,
-          size: entry.size,
-          type: entry.type,
-        });
-      },
-      onwarn: () => undefined,
-      sync: true,
-    });
-    expect(consumerEntries.at(-1)).toMatchObject({
-      path: "package/package.json/",
-      size: 0,
-      type: "Directory",
-    });
     expect(() => createPluginPublicationArtifact(publicationParams(artifactDir))).toThrow(
       /Non-directory tar entry must not end with a slash/u,
     );
+    expect(existsSync(markerPath)).toBe(false);
   });
 
   it.each([
@@ -1356,7 +1338,7 @@ describe("plugin publication artifact", () => {
     expect(existsSync(markerPath)).toBe(false);
   });
 
-  it("rejects V7 headers whose prefix bytes disagree with node-tar path semantics", () => {
+  it("rejects prefixed V7 headers without canonical POSIX USTAR framing", () => {
     const root = tempDir();
     const artifactDir = path.join(root, "artifact");
     const markerPath = path.join(root, "marker");
@@ -1375,18 +1357,10 @@ describe("plugin publication artifact", () => {
       ]),
     );
 
-    const consumerPaths: string[] = [];
-    tar.t({
-      file: tarballPath,
-      onReadEntry: (entry) => consumerPaths.push(entry.path),
-      onwarn: () => undefined,
-      sync: true,
-    });
-    expect(consumerPaths).toContain("package.json");
-    expect(consumerPaths).not.toContain("package/package.json");
     expect(() => createPluginPublicationArtifact(publicationParams(artifactDir))).toThrow(
       /canonical POSIX USTAR headers/u,
     );
+    expect(existsSync(markerPath)).toBe(false);
   });
 
   it.each([
@@ -1431,7 +1405,7 @@ describe("plugin publication artifact", () => {
       },
       message: new RegExp(`${field} must not use base-256 encoding`, "u"),
     })),
-  ])("rejects $label headers that make npm consume a nested manifest", (testCase) => {
+  ])("rejects noncanonical $label tar headers", (testCase) => {
     const root = tempDir();
     const artifactDir = path.join(root, "artifact");
     const markerPath = path.join(root, "marker");
@@ -1467,16 +1441,6 @@ describe("plugin publication artifact", () => {
       ]),
     );
 
-    const consumerPaths: string[] = [];
-    tar.t({
-      file: tarballPath,
-      onReadEntry: (entry) => consumerPaths.push(entry.path),
-      onwarn: () => undefined,
-      sync: true,
-    });
-    expect(consumerPaths.filter((entryPath) => entryPath === "package/package.json")).toHaveLength(
-      2,
-    );
     expect(() => createPluginPublicationArtifact(publicationParams(artifactDir))).toThrow(
       testCase.message,
     );
@@ -1510,17 +1474,6 @@ describe("plugin publication artifact", () => {
       ]),
     );
 
-    const consumerPaths: string[] = [];
-    tar.t({
-      file: tarballPath,
-      onReadEntry: (entry) => consumerPaths.push(entry.path),
-      onwarn: () => undefined,
-      sync: true,
-    });
-    expect(consumerPaths.filter((entryPath) => entryPath === "package/package.json")).toHaveLength(
-      1,
-    );
-    expect(consumerPaths).toContain("package/ignored.json");
     expect(() => createPluginPublicationArtifact(publicationParams(artifactDir))).toThrow(
       /PAX and GNU tar metadata are not supported/u,
     );
