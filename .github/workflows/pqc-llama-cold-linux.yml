@@ -1,0 +1,109 @@
+name: llama-cpp Linux cold-install verification
+
+on:
+  push:
+    branches:
+      - review/llama-linux-cold-20261208
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CI: "true"
+      CANDIDATE_TREE: 3d5ea467731de5db513a5d64fedf8f6fc8540fdc
+      RUNTIME_SHA: 9bbaac9b4f03b25bd4567d6f240936926d545e8dfe30cd1aaed7e0bec8c8eda2
+      MODEL_SHA: 6151b1929d7f5aa3385d9ddef3393e55587c0a55de661562322bc51dfda93a04
+      NPM_CONFIG_PACKAGE_LOCK: "true"
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: "24.16.0"
+          package-manager-cache: false
+
+      - name: Check out exact source without the verification harness
+        run: |
+          set -euo pipefail
+          cp -- .github/verification/pqc-llama-cold-linux.sh "$RUNNER_TEMP/llama-smoke.sh"
+          git switch --detach HEAD^
+          test "$(git rev-parse HEAD^{tree})" = "$CANDIDATE_TREE"
+          test ! -e dist
+          test ! -e node_modules
+          printf 'Source commit %s\nSource tree %s\n' "$(git rev-parse HEAD)" "$CANDIDATE_TREE" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$(node --version)" = v24.16.0
+          test "$(npm --version)" = 11.13.0
+
+      - name: Build and pack both archives
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+          RAYON_NUM_THREADS: "4"
+          GOMAXPROCS: "4"
+          NPM_CONFIG_USERCONFIG: /dev/null
+          NPM_CONFIG_GLOBALCONFIG: /dev/null
+          NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
+        run: |
+          set -euo pipefail
+          archives="$RUNNER_TEMP/llama-archives"
+          mkdir -- "$archives"
+          shim="$(mktemp -d "$RUNNER_TEMP/corepack.XXXXXXXX")"
+          corepack enable --install-directory "$shim" pnpm
+          export PATH="$shim:$PATH"
+          test "$(pnpm --version)" = 11.15.1
+          pnpm install --frozen-lockfile
+          test ! -e dist/archive-parser.wasm
+          node scripts/package-openclaw-for-docker.mjs \
+            --allow-unreleased-changelog --output-dir "$archives" --output-name openclaw-pqc-wasm-host.tgz
+
+          tar -xOf "$archives/openclaw-pqc-wasm-host.tgz" package/dist/archive-parser.wasm > "$archives/packed-archive-parser.wasm"
+          cmp -- node_modules/@openclaw/fs-safe/dist/archive-parser.wasm "$archives/packed-archive-parser.wasm"
+          tar -xOf "$archives/openclaw-pqc-wasm-host.tgz" package/dist/postinstall-inventory.json \
+            | node -e 'if (!JSON.parse(require("node:fs").readFileSync(0,"utf8")).includes("dist/archive-parser.wasm")) process.exit(1)'
+
+          release_tag="llama-cpp-runtime-3.19.1-9bbaac9b4f03"
+          asset="https://github.com/WU123-ABC-Cell/pqc-openclaw/releases/download/$release_tag/node-llama-cpp-3.19.1-${RUNTIME_SHA}.tgz"
+          # Refuse any asset that GitHub has not locked before npm can install it.
+          curl --fail --silent --show-error --retry 2 --max-time 60 \
+            --header 'Accept: application/vnd.github+json' \
+            "https://api.github.com/repos/WU123-ABC-Cell/pqc-openclaw/releases/tags/$release_tag" \
+            | jq --exit-status --arg url "$asset" --arg digest "sha256:$RUNTIME_SHA" \
+              '.immutable == true and (.draft | not) and any(.assets[]; .browser_download_url == $url and .digest == $digest)' \
+            >/dev/null
+          curl --fail --silent --show-error --location --retry 2 --max-time 180 \
+            --proto '=https' --proto-redir '=https' --output "$archives/runtime.tgz" "$asset"
+          printf '%s  %s\n' "$RUNTIME_SHA" "$archives/runtime.tgz" | sha256sum --check
+          OPENCLAW_LLAMA_CPP_NPM_RUNTIME_ARCHIVE="$archives/runtime.tgz" \
+          OPENCLAW_LLAMA_CPP_NPM_RUNTIME_URL="$asset" \
+          OPENCLAW_PLUGIN_NPM_PACK_OUTPUT_DIR="$archives" \
+            bash scripts/plugin-npm-publish.sh --pack extensions/llama-cpp
+          sha256sum "$archives/openclaw-pqc-wasm-host.tgz" "$archives"/openclaw-llama-cpp-provider-*.tgz \
+            | tee "$archives/sha256sums" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Install rebuilt archives with fresh caches and run inference
+        timeout-minutes: 18
+        run: |
+          set -euo pipefail
+          archives="$RUNNER_TEMP/llama-archives"
+          evidence="$RUNNER_TEMP/llama-evidence"
+          model="https://huggingface.co/ggml-org/tiny-llamas/resolve/6e091d8/stories15M-q4_0.gguf"
+          curl --fail --silent --show-error --location --retry 2 --max-time 180 \
+            --proto '=https' --proto-redir '=https' --output "$archives/model.gguf" "$model"
+          printf '%s  %s\n' "$MODEL_SHA" "$archives/model.gguf" | sha256sum --check
+          (cd -- "$archives" && sha256sum --check sha256sums)
+          if ! bash "$RUNNER_TEMP/llama-smoke.sh" "$archives/openclaw-pqc-wasm-host.tgz" \
+              "$archives"/openclaw-llama-cpp-provider-*.tgz "$archives/model.gguf" "$evidence"; then
+            for log in npm-pack host-install plugin-install plugins-inspect inference; do
+              if [[ -f "$evidence/$log.log" ]]; then
+                printf '\n--- %s ---\n' "$log"
+                tail -n 60 -- "$evidence/$log.log"
+              fi
+            done
+            exit 1
+          fi
+          cat -- "$evidence/result.json" >> "$GITHUB_STEP_SUMMARY"
