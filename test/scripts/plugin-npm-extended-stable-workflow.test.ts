@@ -77,7 +77,7 @@ describe("plugin npm extended-stable workflow", () => {
       type: "boolean",
     });
     expect(inputs?.ref?.description).toBe(
-      "Exact commit SHA; preflight accepts main/release ancestry, while publish mode also supports canonical extended-stable or matching Tideclaw alpha branches",
+      "Exact commit SHA; preflight accepts main/release ancestry (protected master in the PQC fork), while publish mode also supports canonical extended-stable or matching Tideclaw alpha branches",
     );
   });
 
@@ -236,6 +236,29 @@ describe("plugin npm extended-stable workflow", () => {
     expect(tideclawBranch).toBeGreaterThan(preflightBranchRejection ?? Number.MAX_SAFE_INTEGER);
   });
 
+  it("binds the fork-only preflight to protected master and carries the trust policy into readback", () => {
+    const { jobs } = workflow();
+    const gate = step(jobs?.preview_plugins_npm, "Validate ref is on a trusted publish branch");
+    expect(gate.env?.WORKFLOW_REF_PROTECTED).toBe("${{ github.ref_protected }}");
+    expect(gate.run).toContain('if [[ "${PREFLIGHT_ONLY}" == "true" ]]');
+    expect(gate.run).toContain('[[ "${GITHUB_REPOSITORY}" == "WU123-ABC-Cell/pqc-openclaw" ]]');
+    expect(gate.run).toContain('"${WORKFLOW_REF_PROTECTED}" != "true"');
+    expect(gate.run).toContain('"${WORKFLOW_REF}" != "refs/heads/master"');
+    expect(gate.run).toContain(
+      '"${WORKFLOW_SHA}" != "$(git rev-parse refs/remotes/origin/master)"',
+    );
+    expect(gate.run).toContain("git merge-base --is-ancestor HEAD refs/remotes/origin/master");
+
+    for (const consumer of [
+      step(jobs?.preview_plugin_pack, "Prepare immutable npm preflight artifact"),
+      step(jobs?.verify_plugin_npm_preflight, "Validate npm preflight artifact readback"),
+    ]) {
+      expect(consumer.env?.PREFLIGHT_TRUST_POLICY).toBe(
+        "${{ needs.preview_plugins_npm.outputs.preflight_trust_policy }}",
+      );
+    }
+  });
+
   it("prepares and independently reads back immutable package evidence", () => {
     const parsed = workflow();
     const preview = parsed.jobs?.preview_plugin_pack;
@@ -270,9 +293,7 @@ describe("plugin npm extended-stable workflow", () => {
     expect(prepare.run).toContain("npmShasum: actualShasum");
     expect(prepare.run).toContain('typeof pluginManifest.id !== "string"');
     expect(prepare.run).not.toContain("pluginManifest.id !== process.env.EXTENSION_ID");
-    expect(prepare.run).toContain(
-      'trustPolicy: "workflow-main-and-target-main-or-release-ancestor"',
-    );
+    expect(prepare.run).toContain("trustPolicy: process.env.PREFLIGHT_TRUST_POLICY");
     expect(prepare.run).toContain("npmPublish: false");
     expect(prepare.run).toContain("environmentApproval: false");
     expect(prepare.run).toContain("oidcWrite: false");
@@ -313,9 +334,7 @@ describe("plugin npm extended-stable workflow", () => {
     );
     expect(readback.run).toContain("manifest.package.pluginId !== pluginManifest.id");
     expect(readback.run).not.toContain("manifest.package.pluginId !== process.env.EXTENSION_ID");
-    expect(readback.run).toContain(
-      'trustPolicy: "workflow-main-and-target-main-or-release-ancestor"',
-    );
+    expect(readback.run).toContain("trustPolicy: process.env.PREFLIGHT_TRUST_POLICY");
     expect(readback.run).not.toContain("target-main-release-or-tideclaw");
 
     const route = step(verify, "Verify npm publication route readiness");
@@ -405,7 +424,10 @@ describe("plugin npm extended-stable workflow", () => {
       .split("\n")
       .filter((line) => line.includes('npm publish "$TARBALL_PATH"'));
 
-    expect(gitFetchLines).toHaveLength(6);
+    expect(gitFetchLines).toHaveLength(7);
+    expect(
+      gitFetchLines.filter((line) => line.includes("refs/remotes/origin/master")),
+    ).toHaveLength(1);
     expect(
       gitFetchLines.every((line) => line.includes("timeout --signal=TERM --kill-after=10s 120s")),
     ).toBe(true);

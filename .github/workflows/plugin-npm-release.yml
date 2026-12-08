@@ -34,7 +34,7 @@ on:
           - selected
           - all-publishable
       ref:
-        description: Exact commit SHA; preflight accepts main/release ancestry, while publish mode also supports canonical extended-stable or matching Tideclaw alpha branches
+        description: Exact commit SHA; preflight accepts main/release ancestry (protected master in the PQC fork), while publish mode also supports canonical extended-stable or matching Tideclaw alpha branches
         required: true
         type: string
       plugins:
@@ -74,6 +74,7 @@ jobs:
       contents: read
     outputs:
       ref_revision: ${{ steps.ref.outputs.sha }}
+      preflight_trust_policy: ${{ steps.trust.outputs.preflight_trust_policy }}
       has_candidates: ${{ steps.plan.outputs.has_candidates }}
       candidate_count: ${{ steps.plan.outputs.candidate_count }}
       has_selection: ${{ steps.plan.outputs.has_selection }}
@@ -94,6 +95,7 @@ jobs:
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Validate ref is on a trusted publish branch
+        id: trust
         env:
           NPM_DIST_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.npm_dist_tag || 'default' }}
           PREFLIGHT_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.preflight_only || false }}
@@ -102,12 +104,13 @@ jobs:
           RELEASE_PUBLISH_RUN_ID: ${{ github.event_name == 'workflow_dispatch' && inputs.release_publish_run_id || '' }}
           SOURCE_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.ref || github.sha }}
           WORKFLOW_REF: ${{ github.ref }}
+          WORKFLOW_REF_PROTECTED: ${{ github.ref_protected }}
           WORKFLOW_SHA: ${{ github.workflow_sha }}
         run: |
           set -euo pipefail
           if [[ "${PREFLIGHT_ONLY}" == "true" ]]; then
-            if [[ "${WORKFLOW_REF}" != "refs/heads/main" ]] || [[ ! "${WORKFLOW_SHA}" =~ ^[0-9a-fA-F]{40}$ ]]; then
-              echo "Plugin npm preflight must run from a trusted main workflow revision." >&2
+            if [[ ! "${WORKFLOW_SHA}" =~ ^[0-9a-fA-F]{40}$ ]]; then
+              echo "Plugin npm preflight requires the exact workflow SHA." >&2
               exit 1
             fi
             if [[ ! "${SOURCE_REF}" =~ ^[0-9a-fA-F]{40}$ ]] || [[ "$(git rev-parse HEAD)" != "$(git rev-parse "${SOURCE_REF}^{commit}")" ]]; then
@@ -118,7 +121,29 @@ jobs:
               echo "Plugin npm preflight must not include release_publish_run_id." >&2
               exit 1
             fi
+            if [[ "${GITHUB_REPOSITORY}" == "WU123-ABC-Cell/pqc-openclaw" ]]; then
+              if [[ "${WORKFLOW_REF}" != "refs/heads/master" || "${WORKFLOW_REF_PROTECTED}" != "true" || "${NPM_DIST_TAG}" != "default" ]]; then
+                echo "PQC plugin npm preflight requires the protected master workflow and the default tag." >&2
+                exit 1
+              fi
+              timeout --signal=TERM --kill-after=10s 120s git fetch --no-tags origin +refs/heads/master:refs/remotes/origin/master
+              if [[ "${WORKFLOW_SHA}" != "$(git rev-parse refs/remotes/origin/master)" ]]; then
+                echo "PQC plugin npm preflight workflow must match the current master tip." >&2
+                exit 1
+              fi
+              if ! git merge-base --is-ancestor HEAD refs/remotes/origin/master; then
+                echo "PQC plugin npm preflight target must be reachable from protected master." >&2
+                exit 1
+              fi
+              echo "preflight_trust_policy=workflow-protected-pqc-master-tip-and-target-master-ancestor" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if [[ "${WORKFLOW_REF}" != "refs/heads/main" ]]; then
+              echo "Plugin npm preflight must run from a trusted main workflow revision." >&2
+              exit 1
+            fi
           fi
+          echo "preflight_trust_policy=workflow-main-and-target-main-or-release-ancestor" >> "$GITHUB_OUTPUT"
           if [[ "${NPM_DIST_TAG}" == "extended-stable" ]]; then
             if [[ "${PUBLISH_SCOPE}" != "all-publishable" || -n "${RELEASE_PLUGINS// }" ]]; then
               echo "Extended-stable plugin publication requires publish_scope=all-publishable without an explicit plugin list." >&2
@@ -400,6 +425,7 @@ jobs:
           REPOSITORY: ${{ github.repository }}
           SOURCE_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.ref || github.sha }}
           SOURCE_SHA: ${{ needs.preview_plugins_npm.outputs.ref_revision }}
+          PREFLIGHT_TRUST_POLICY: ${{ needs.preview_plugins_npm.outputs.preflight_trust_policy }}
           WORKFLOW_PATH: .github/workflows/plugin-npm-release.yml
           WORKFLOW_REF: ${{ github.workflow_ref }}
           WORKFLOW_SHA: ${{ github.workflow_sha }}
@@ -553,7 +579,7 @@ jobs:
             source: {
               inputRef: process.env.SOURCE_REF,
               sha: process.env.SOURCE_SHA,
-              trustPolicy: "workflow-main-and-target-main-or-release-ancestor",
+              trustPolicy: process.env.PREFLIGHT_TRUST_POLICY,
             },
             package: {
               extensionId: process.env.EXTENSION_ID,
@@ -659,6 +685,7 @@ jobs:
           REPOSITORY: ${{ github.repository }}
           SOURCE_REF: ${{ inputs.ref }}
           SOURCE_SHA: ${{ needs.preview_plugins_npm.outputs.ref_revision }}
+          PREFLIGHT_TRUST_POLICY: ${{ needs.preview_plugins_npm.outputs.preflight_trust_policy }}
           WORKFLOW_PATH: .github/workflows/plugin-npm-release.yml
           WORKFLOW_REF: ${{ github.workflow_ref }}
           WORKFLOW_SHA: ${{ github.workflow_sha }}
@@ -753,7 +780,7 @@ jobs:
             source: {
               inputRef: process.env.SOURCE_REF,
               sha: process.env.SOURCE_SHA,
-              trustPolicy: "workflow-main-and-target-main-or-release-ancestor",
+              trustPolicy: process.env.PREFLIGHT_TRUST_POLICY,
             },
             mutationCapabilities: {
               npmPublish: false,
