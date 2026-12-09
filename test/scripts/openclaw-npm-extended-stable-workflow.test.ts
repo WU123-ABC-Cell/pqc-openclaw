@@ -180,13 +180,45 @@ describe("minimal npm extended-stable workflow", () => {
     expect(plugins.env).toMatchObject({
       OPENCLAW_PLUGIN_NPM_PUBLISH_TAG: "extended-stable",
     });
-    expect(plugins.run).toContain("--selection-mode all-publishable");
-    expect(plugins.run).toContain("--npm-dist-tag extended-stable");
+    const plan = step(preflight, "Resolve extended-stable plugin npm plan");
+    expect(plan.if).toBe(plugins.if);
+    expect(plan.run).toContain("--selection-mode all-publishable");
+    expect(plan.run).toContain("--npm-dist-tag extended-stable");
+    expect(plugins.env?.PLUGIN_NPM_PLAN).toBe("${{ steps.plugin_npm_plan.outputs.path }}");
     expect(plugins.run).toContain("scripts/check-plugin-npm-runtime-builds.mjs");
     expect(plugins.run).toContain("scripts/plugin-npm-publish.sh --pack");
     expect(plugins.run).toContain("OPENCLAW_PLUGIN_NPM_PACK_OUTPUT_DIR");
     expect(plugins.run).not.toContain("--publish");
     expect(step(preflight, "Upload extended-stable plugin npm packages")).toBeDefined();
+  });
+
+  it("prepares the pinned llama-cpp runtime only for a plan that includes it", () => {
+    const preflight = workflow().jobs?.preflight_openclaw_npm;
+    const plan = step(preflight, "Resolve extended-stable plugin npm plan");
+    const checkout = step(preflight, "Checkout trusted llama-cpp runtime preparation");
+    const runtime = step(preflight, "Prepare llama-cpp runtime for extended-stable packages");
+    const pack = step(preflight, "Exercise all extended-stable plugin npm packages");
+
+    expect(plan.run).toContain('any(.all[]; .packageDir == "extensions/llama-cpp")');
+    expect(checkout.if).toBe("steps.plugin_npm_plan.outputs.has_llama_cpp == 'true'");
+    expect(checkout.with).toMatchObject({
+      ref: "${{ github.workflow_sha }}",
+      "sparse-checkout": ".github/actions/prepare-llama-cpp-npm-runtime/action.yml",
+    });
+    expect(runtime.if).toBe(checkout.if);
+    expect(runtime.uses).toBe(
+      "./.llama-release-tooling/.github/actions/prepare-llama-cpp-npm-runtime",
+    );
+    expect(pack.env).toMatchObject({
+      LLAMA_CPP_RUNTIME_ARCHIVE: "${{ steps.llama_runtime.outputs.archive }}",
+      LLAMA_CPP_RUNTIME_URL: "${{ steps.llama_runtime.outputs.url }}",
+    });
+    expect(pack.run).toContain('if [[ "$package_dir" == "extensions/llama-cpp" ]]');
+    expect(pack.run).toContain(
+      '"OPENCLAW_LLAMA_CPP_NPM_RUNTIME_ARCHIVE=$LLAMA_CPP_RUNTIME_ARCHIVE"',
+    );
+    expect(pack.run).toContain('"OPENCLAW_LLAMA_CPP_NPM_RUNTIME_URL=$LLAMA_CPP_RUNTIME_URL"');
+    expect(pack.run).toContain('env "${runtime_env[@]}"');
   });
 
   it("restores same-SHA preflight build outputs and keeps validation steps running", () => {
