@@ -6,6 +6,11 @@ import { delimiter, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 const scriptPath = "scripts/plugin-npm-publish.sh";
+const expectedUsage = [
+  "usage: bash scripts/plugin-npm-publish.sh [--dry-run|--pack|--pack-dry-run|--publish] <package-dir>",
+  "For llama-cpp, build the dependency archive with node scripts/lib/llama-cpp-npm-artifact.mjs <output-dir>.",
+  "Set OPENCLAW_LLAMA_CPP_NPM_RUNTIME_ARCHIVE to the local file and OPENCLAW_LLAMA_CPP_NPM_RUNTIME_URL to its SHA-256-named asset URL on a public immutable GitHub Release.",
+].join("\n");
 
 const tempDirs: string[] = [];
 
@@ -45,9 +50,7 @@ describe("plugin npm publish wrapper", () => {
     const result = runPluginPublishWrapper(["--help"]);
 
     expect(result.status).toBe(0);
-    expect(result.stdout.trim()).toBe(
-      "usage: bash scripts/plugin-npm-publish.sh [--dry-run|--pack|--pack-dry-run|--publish] <package-dir>",
-    );
+    expect(result.stdout.trim()).toBe(expectedUsage);
     expect(result.stderr).toBe("");
   });
 
@@ -56,9 +59,7 @@ describe("plugin npm publish wrapper", () => {
 
     expect(result.status).toBe(2);
     expect(result.stdout).toBe("");
-    expect(result.stderr.trim()).toBe(
-      "usage: bash scripts/plugin-npm-publish.sh [--dry-run|--pack|--pack-dry-run|--publish] <package-dir>",
-    );
+    expect(result.stderr.trim()).toBe(expectedUsage);
   });
 
   it("requires an explicit artifact directory for real pack mode", () => {
