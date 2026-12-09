@@ -9,6 +9,7 @@ import {
   writePackageDistInventory,
   writePackageDistInventoryForPublish,
 } from "../../scripts/lib/package-dist-inventory.ts";
+import { FS_SAFE_ARCHIVE_PARSER_DIST_PATH } from "../../scripts/runtime-postbuild-shared.mjs";
 import { BUNDLED_RUNTIME_SIDECAR_PATHS } from "../plugins/runtime-sidecar-paths.js";
 import { withTempDir } from "../test-helpers/temp-dir.js";
 import { captureEnv } from "../test-utils/env.js";
@@ -908,6 +909,7 @@ describe("update global helpers", () => {
         await fs.mkdir(path.dirname(absolutePath), { recursive: true });
         await fs.writeFile(absolutePath, "export {};\n", "utf8");
       }
+      await fs.writeFile(path.join(packageRoot, FS_SAFE_ARCHIVE_PARSER_DIST_PATH), "");
       await writePackageDistInventoryForPublish(packageRoot);
 
       await expect(collectInstalledGlobalPackageErrors({ packageRoot })).resolves.toContain(

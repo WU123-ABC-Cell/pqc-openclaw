@@ -10,6 +10,7 @@ import {
   writePackageDistInventory,
   writePackageDistInventoryForPublish,
 } from "../../scripts/lib/package-dist-inventory.ts";
+import { FS_SAFE_ARCHIVE_PARSER_DIST_PATH } from "../../scripts/runtime-postbuild-shared.mjs";
 import { withTempDir } from "../test-helpers/temp-dir.js";
 import {
   collectPackageDistInventory,
@@ -48,6 +49,7 @@ describe("package dist inventory", () => {
       const currentFile = path.join(packageRoot, "dist", "current.js");
       await fs.mkdir(path.dirname(currentFile), { recursive: true });
       await fs.writeFile(currentFile, "export {};\n", "utf8");
+      await fs.writeFile(path.join(packageRoot, FS_SAFE_ARCHIVE_PARSER_DIST_PATH), "");
 
       await fs.writeFile(
         path.join(packageRoot, "package.json"),
@@ -56,16 +58,17 @@ describe("package dist inventory", () => {
           optionalDependencies: { "@openclaw/fs-safe-win32-x64-msvc": "0.12.0" },
         }),
       );
-      await expect(writePackageDistInventoryForPublish(packageRoot)).resolves.toEqual([
-        "dist/current.js",
-      ]);
+      const expectedInventory = [FS_SAFE_ARCHIVE_PARSER_DIST_PATH, "dist/current.js"];
+      await expect(writePackageDistInventoryForPublish(packageRoot)).resolves.toEqual(
+        expectedInventory,
+      );
       await expect(collectPackageDistInventory(packageRoot)).resolves.toEqual([
-        "dist/current.js",
+        ...expectedInventory,
         PACKAGE_INSTALL_GUARD_RELATIVE_PATH,
       ]);
-      await expect(readPackageDistInventoryIfPresent(packageRoot)).resolves.toEqual([
-        "dist/current.js",
-      ]);
+      await expect(readPackageDistInventoryIfPresent(packageRoot)).resolves.toEqual(
+        expectedInventory,
+      );
       await expect(
         fs.readFile(path.join(packageRoot, PACKAGE_INSTALL_GUARD_RELATIVE_PATH), "utf8"),
       ).resolves.toContain("preinstall has not completed");
