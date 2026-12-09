@@ -117,10 +117,6 @@ export function parseArgs(argv: string[]): {
   githubStepSummary: string | undefined;
 };
 /**
- * Runs the dependency release evidence generator CLI.
- */
-export function main(argv?: string[]): Promise<number>;
-/**
  * Dependency evidence reports generated for release artifacts.
  */
 export const DEPENDENCY_EVIDENCE_REPORTS: {

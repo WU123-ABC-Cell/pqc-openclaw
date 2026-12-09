@@ -406,7 +406,6 @@ const config = {
     // These PQC seams are exercised by focused tests but are not production entrypoints.
     // The full-tree companion audit must continue to reject exports with no test consumer.
     "extensions/nostr/src/nostr-pqc-key-announcement.ts": ["exports"],
-    "src/infra/backup-volatile-stat-cache.ts": ["exports"],
     "src/infra/device-identity-store.ts": ["exports"],
     "src/infra/device-identity.ts": ["exports"],
     "src/infra/ed25519-signature.ts": ["exports"],
