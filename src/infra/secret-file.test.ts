@@ -199,8 +199,16 @@ describe("tryReadSecretFileSync diagnostics", () => {
 });
 
 describe("writePrivateSecretFileAtomic", () => {
+  async function createPrivateTempDir(): Promise<string> {
+    const dir = await fsPromises.realpath(await createTempDir());
+    if (process.platform !== "win32") {
+      await fsPromises.chmod(dir, PRIVATE_SECRET_DIR_MODE);
+    }
+    return dir;
+  }
+
   it("writes a private file with owner-only permissions", async () => {
-    const dir = await createTempDir();
+    const dir = await createPrivateTempDir();
     const file = path.join(dir, "nested", "auth.json");
 
     await writePrivateSecretFileAtomic({
@@ -251,20 +259,31 @@ describe("writePrivateSecretFileAtomic", () => {
     ).rejects.toThrow("must not be a symlink");
   });
 
-  it("tightens an existing world-readable directory before writing secrets", async () => {
-    const dir = await createTempDir();
-    const nestedDir = path.join(dir, "nested");
-    await fsPromises.mkdir(nestedDir, { mode: 0o777 });
-    if (process.platform !== "win32") {
-      await writePrivateSecretFileAtomic({
-        rootDir: dir,
-        filePath: path.join(nestedDir, "auth.json"),
-        content: '{"ok":true}\n',
+  it.runIf(process.platform !== "win32")(
+    "rejects writes into an existing directory with insecure permissions",
+    async () => {
+      const dir = await createPrivateTempDir();
+      const nestedDir = path.join(dir, "nested");
+      const file = path.join(nestedDir, "auth.json");
+      const insecureMode = 0o755;
+      await fsPromises.mkdir(nestedDir);
+      await fsPromises.chmod(nestedDir, insecureMode);
+
+      await expect(
+        writePrivateSecretFileAtomic({
+          rootDir: dir,
+          filePath: file,
+          content: '{"ok":true}\n',
+        }),
+      ).rejects.toMatchObject({
+        code: "insecure-permissions",
+        message: expect.stringContaining(JSON.stringify(nestedDir)),
       });
       const dirStat = await fsPromises.stat(nestedDir);
-      expect(dirStat.mode & 0o777).toBe(PRIVATE_SECRET_DIR_MODE);
-    }
-  });
+      expect(dirStat.mode & 0o7777).toBe(insecureMode);
+      await expect(fsPromises.lstat(file)).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
 
   it("rejects a parent directory symlink before it can escape the private root", async () => {
     const dir = await createTempDir();
