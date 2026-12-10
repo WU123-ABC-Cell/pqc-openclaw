@@ -227,36 +227,42 @@ describe("writePrivateSecretFileAtomic", () => {
   });
 
   it("rejects symlinked target files", async () => {
-    const dir = await createTempDir();
+    const dir = await createPrivateTempDir();
     const nestedDir = path.join(dir, "nested");
     const target = path.join(dir, "outside.txt");
     const link = path.join(nestedDir, "auth.json");
-    await fsPromises.mkdir(nestedDir);
+    await fsPromises.mkdir(nestedDir, { mode: PRIVATE_SECRET_DIR_MODE });
     await fsPromises.writeFile(target, "outside", "utf8");
     await fsPromises.symlink(target, link);
 
-    await expect(
-      writePrivateSecretFileAtomic({
-        rootDir: dir,
-        filePath: link,
-        content: '{"ok":true}\n',
-      }),
-    ).rejects.toThrow("must not be a symlink");
+    await expect
+      .soft(
+        writePrivateSecretFileAtomic({
+          rootDir: dir,
+          filePath: link,
+          content: '{"ok":true}\n',
+        }),
+      )
+      .rejects.toThrow("must not be a symlink");
+    await expect.soft(fsPromises.readFile(target, "utf8")).resolves.toBe("outside");
   });
 
   it("rejects symlinked path components", async () => {
-    const dir = await createTempDir();
+    const dir = await createPrivateTempDir();
     const targetDir = path.join(dir, "outside-dir");
-    await fsPromises.mkdir(targetDir);
+    await fsPromises.mkdir(targetDir, { mode: PRIVATE_SECRET_DIR_MODE });
     await fsPromises.symlink(targetDir, path.join(dir, "linked"));
 
-    await expect(
-      writePrivateSecretFileAtomic({
-        rootDir: dir,
-        filePath: path.join(dir, "linked", "auth.json"),
-        content: '{"ok":true}\n',
-      }),
-    ).rejects.toThrow("must not be a symlink");
+    await expect
+      .soft(
+        writePrivateSecretFileAtomic({
+          rootDir: dir,
+          filePath: path.join(dir, "linked", "auth.json"),
+          content: '{"ok":true}\n',
+        }),
+      )
+      .rejects.toThrow("must not be a symlink");
+    await expect.soft(fsPromises.readdir(targetDir)).resolves.toEqual([]);
   });
 
   it.runIf(process.platform !== "win32")(
@@ -286,17 +292,20 @@ describe("writePrivateSecretFileAtomic", () => {
   );
 
   it("rejects a parent directory symlink before it can escape the private root", async () => {
-    const dir = await createTempDir();
-    const targetDir = await createTempDir();
+    const dir = await createPrivateTempDir();
+    const targetDir = await createPrivateTempDir();
     const aliasDir = path.join(dir, "nested");
     await fsPromises.symlink(targetDir, aliasDir);
 
-    await expect(
-      writePrivateSecretFileAtomic({
-        rootDir: dir,
-        filePath: path.join(aliasDir, "auth.json"),
-        content: '{"ok":true}\n',
-      }),
-    ).rejects.toThrow("must not be a symlink");
+    await expect
+      .soft(
+        writePrivateSecretFileAtomic({
+          rootDir: dir,
+          filePath: path.join(aliasDir, "auth.json"),
+          content: '{"ok":true}\n',
+        }),
+      )
+      .rejects.toThrow("must not be a symlink");
+    await expect.soft(fsPromises.readdir(targetDir)).resolves.toEqual([]);
   });
 });
