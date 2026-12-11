@@ -40,6 +40,13 @@ The tool accepts a single `input` string that wraps one or more file operations:
   `tools.exec.applyPatch.allowModels` (accepts raw ids like `gpt-5.4` or full
   ids like `openai/gpt-5.4`).
 - Config lives under `tools.exec.applyPatch.*`.
+- On Linux x64, set `OPENCLAW_APPLY_PATCH_NATIVE_DELETE=1` in the OpenClaw process
+  environment to opt in to native file deletion and move-source cleanup for host
+  workspaces. This mode is off by default and applies only when `workspaceOnly` is
+  enabled and the tool runs without a sandbox. If the removal preflight cannot
+  use the native helper, the tool rejects the operation before creating a move
+  destination or removing the source. A later deletion error can leave both
+  the source and destination in place.
 
 ## Example
 

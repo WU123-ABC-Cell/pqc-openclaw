@@ -217,6 +217,7 @@ const explicitNeverBundleDependencies = [
   "@larksuiteoapi/node-sdk",
   "@matrix-org/matrix-sdk-crypto-nodejs",
   "@openclaw/ai",
+  "@openclaw/fs-safe-native-delete",
   "@vitest/expect",
   "jimp",
   "matrix-js-sdk",

@@ -78,3 +78,14 @@ jobs:
         run: >-
           node scripts/run-vitest.mjs run
           test/e2e/qa-lab/runtime/nostr-pqc-two-peer-lifecycle.e2e.test.ts
+
+      - name: Verify Linux x64 native deletion in the installed package
+        env:
+          NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
+        run: |
+          set -euo pipefail
+          package_dir="$(mktemp -d "$RUNNER_TEMP/pqc-native-delete-package.XXXXXXXX")"
+          node scripts/package-openclaw-for-docker.mjs \
+            --skip-build --allow-unreleased-changelog \
+            --output-dir "$package_dir" --output-name openclaw-current.tgz
+          bash scripts/e2e/pqc-native-delete-install.sh "$package_dir/openclaw-current.tgz"

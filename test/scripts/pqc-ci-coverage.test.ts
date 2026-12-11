@@ -40,4 +40,23 @@ describe("PQC CI product boundary coverage", () => {
       expect(readFileSync(suite, "utf8").length).toBeGreaterThan(0);
     }
   });
+
+  it("requires the installed Linux x64 native delete smoke after the build", () => {
+    const workflow = parse(readFileSync(".github/workflows/pqc-ci.yml", "utf8"));
+    const job = workflow.jobs["pqc-core"];
+    expect(job["runs-on"]).toBe("ubuntu-24.04");
+    const buildIndex = job.steps.findIndex((step: { run?: string }) => step.run === "pnpm build");
+    const smokeIndex = job.steps.findIndex(
+      (step: { name?: string }) =>
+        step.name === "Verify Linux x64 native deletion in the installed package",
+    );
+    expect(buildIndex).toBeGreaterThanOrEqual(0);
+    expect(smokeIndex).toBeGreaterThan(buildIndex);
+    const smoke = job.steps[smokeIndex];
+    expect(smoke.if).toBeUndefined();
+    expect(smoke["continue-on-error"]).toBeUndefined();
+    expect(smoke.run).toContain("scripts/package-openclaw-for-docker.mjs");
+    expect(smoke.run).toContain("--skip-build");
+    expect(smoke.run).toContain("scripts/e2e/pqc-native-delete-install.sh");
+  });
 });

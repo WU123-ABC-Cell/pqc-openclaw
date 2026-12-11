@@ -216,9 +216,12 @@ async function applyPatch(input: string, options: ApplyPatchOptions): Promise<Ap
 
         if (hunk.movePath && moveTarget) {
           await assertPatchParentPath(hunk.movePath, options);
-          await ensureDir(moveTarget.resolved, fileOps);
           const moveResolvesToSource =
             path.resolve(moveTarget.resolved) === path.resolve(target.resolved);
+          if (!moveResolvesToSource) {
+            await fileOps.prepareRemove?.(target.resolved);
+          }
+          await ensureDir(moveTarget.resolved, fileOps);
           if (moveResolvesToSource) {
             const existing = await fileOps.readFile(target.resolved);
             if (normalizeUpdateComparison(existing) === normalizeUpdateComparison(applied)) {

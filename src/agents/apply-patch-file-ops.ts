@@ -5,6 +5,7 @@ import {
   openRootFileFollowingParents,
   type RootFileOpenResult,
 } from "../infra/boundary-file-read.js";
+import { isTruthyEnvValue } from "../infra/env.js";
 import {
   canonicalPathFromExistingAncestor,
   FsSafeError,
@@ -38,6 +39,7 @@ export type PatchFileOps = {
   writeFile: (filePath: string, content: string) => Promise<void>;
   createFileExclusive: (filePath: string, content: string) => Promise<PatchCreateOutcome>;
   remove: (filePath: string) => Promise<void>;
+  prepareRemove?: (filePath: string) => Promise<void>;
   mkdirp: (dir: string) => Promise<void>;
 };
 
@@ -126,6 +128,20 @@ export function resolvePatchFileOps(options: ApplyPatchFileOptions): PatchFileOp
     const canonicalCwd = await fs.realpath(options.cwd).catch(() => options.cwd);
     return toRelativeSandboxPath(canonicalCwd, canonicalAbsolute, pathOptions);
   };
+
+  const useNativeRemoval =
+    process.platform === "linux" &&
+    process.arch === "x64" &&
+    isTruthyEnvValue(process.env.OPENCLAW_APPLY_PATCH_NATIVE_DELETE);
+  const prepareNativeRemove = useNativeRemoval
+    ? async (filePath: string) => {
+        const relative = await toCanonicalMutationRelative(filePath);
+        const { prepareWorkspaceRemoval } = await import("./apply-patch-native-removal.js");
+        return await prepareWorkspaceRemoval((await rootPromise).rootReal, relative);
+      }
+    : undefined;
+  let preparedRemoval: { filePath: string; commit: () => Promise<void> } | undefined;
+
   return withPatchMemoryWriteProvenance({
     observer: options.memoryWriteProvenance,
     operations: {
@@ -164,7 +180,23 @@ export function resolvePatchFileOps(options: ApplyPatchFileOptions): PatchFileOp
           throw error;
         }
       },
+      ...(prepareNativeRemove
+        ? {
+            prepareRemove: async (filePath: string) => {
+              preparedRemoval = { filePath, commit: await prepareNativeRemove(filePath) };
+            },
+          }
+        : {}),
       remove: async (filePath) => {
+        if (prepareNativeRemove) {
+          const commit =
+            preparedRemoval?.filePath === filePath
+              ? preparedRemoval.commit
+              : await prepareNativeRemove(filePath);
+          preparedRemoval = undefined;
+          await commit();
+          return;
+        }
         const relative = await toCanonicalMutationRelative(filePath);
         await (await rootPromise).remove(relative);
       },
