@@ -136,7 +136,8 @@ export function resolvePatchFileOps(options: ApplyPatchFileOptions): PatchFileOp
   const prepareNativeRemove = useNativeRemoval
     ? async (filePath: string) => {
         const relative = await toCanonicalMutationRelative(filePath);
-        const { prepareWorkspaceRemoval } = await import("./apply-patch-native-removal.js");
+        const { prepareWorkspaceRemoval } =
+          await import("../infra/fs-safe-native-removal.runtime.js");
         return await prepareWorkspaceRemoval((await rootPromise).rootReal, relative);
       }
     : undefined;
