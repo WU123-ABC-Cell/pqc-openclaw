@@ -423,6 +423,23 @@ describe("fs-safe", () => {
     await expectRejectCode(fs.stat(targetPath), "ENOENT");
   });
 
+  it("keeps protected files intact when removal uses force", async () => {
+    const root = await tempDirs.make("openclaw-fs-safe-root-");
+    const protectedPath = path.join(root, "protected.txt");
+    const allowedPath = path.join(root, "allowed.txt");
+    await fs.writeFile(protectedPath, "keep");
+    await fs.writeFile(allowedPath, "remove");
+
+    const scopedRoot = await openRoot(root, { denyMutations: { paths: [protectedPath] } });
+    await expect.soft(scopedRoot.remove("protected.txt", { force: true })).rejects.toMatchObject({
+      code: "denied-path",
+    });
+    await expect.soft(scopedRoot.remove("allowed.txt", { force: true })).resolves.toBeUndefined();
+
+    await expect.soft(fs.readFile(protectedPath, "utf8")).resolves.toBe("keep");
+    await expect.soft(fs.lstat(allowedPath)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it("creates directories within root safely", async () => {
     const root = await tempDirs.make("openclaw-fs-safe-root-");
 
