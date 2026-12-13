@@ -1,0 +1,46 @@
+name: Root.remove force regression
+
+on:
+  push:
+    branches: [review/root-remove-force-ci-20261213]
+    paths: [.github/workflows/review-root-remove-force-20261213.yml]
+
+permissions:
+  contents: read
+
+env:
+  CANDIDATE_SHA: 0c8cd5ed1e0a4f4eb7d8e41fb9d90dba89750c9f
+  OPENCLAW_VITEST_MAX_WORKERS: "2"
+
+jobs:
+  force-regression:
+    name: Root.remove force refusal (Linux, Node 24.16.0)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out exact regression candidate
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+
+      - name: Verify actual checkout
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          printf 'Product checkout %s\n' "$actual"
+          test "$actual" = "$CANDIDATE_SHA"
+
+      - name: Install locked dependencies
+        uses: ./.github/actions/setup-node-env
+        with:
+          node-version: "24.16.0"
+          frozen-lockfile: "true"
+          install-bun: "false"
+
+      - name: Run only the Root.remove force refusal test
+        run: |
+          set -euo pipefail
+          unset OPENCLAW_APPLY_PATCH_NATIVE_DELETE FS_SAFE_NATIVE_MODE OPENCLAW_FS_SAFE_NATIVE_MODE
+          node scripts/run-vitest.mjs run src/infra/fs-safe.test.ts \
+            --reporter=verbose -t '^fs-safe keeps protected files intact when removal uses force$'
