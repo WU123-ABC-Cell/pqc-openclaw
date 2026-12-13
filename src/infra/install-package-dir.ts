@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { isRecord as isObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { runCommandWithTimeout, type SpawnResult } from "../process/exec.js";
+import { sameFileIdentity, type FileIdentityStat } from "./fs-safe-advanced.js";
 import { pathExists } from "./fs-safe.js";
 import { assertCanonicalPathWithinBase } from "./install-safe-path.js";
 import { tryReadJson, writeJson } from "./json-files.js";
@@ -117,26 +118,56 @@ function isRelativePathInsideBase(relativePath: string): boolean {
   );
 }
 
-function isInstallBaseChangedError(error: unknown): boolean {
-  return error instanceof Error && error.message === INSTALL_BASE_CHANGED_ERROR_MESSAGE;
+class InstallBaseChangedError extends Error {
+  constructor(cause?: unknown) {
+    super(INSTALL_BASE_CHANGED_ERROR_MESSAGE, { cause });
+  }
 }
+
+type InstallBaseSnapshot = {
+  realPath: string;
+  identity: FileIdentityStat;
+};
 
 function resolveMoveSourceHardlinks(policy: InstallSourceHardlinks): "allow" | "reject" {
   return policy === "package-manager" ? "allow" : "reject";
 }
 
-async function assertInstallBaseStable(params: {
-  installBaseDir: string;
-  expectedRealPath: string;
-}): Promise<void> {
-  const baseStat = await fs.stat(params.installBaseDir);
-  if (!baseStat.isDirectory()) {
-    throw new Error(INSTALL_BASE_CHANGED_ERROR_MESSAGE);
+async function readCanonicalInstallBaseIdentity(realPath: string): Promise<FileIdentityStat> {
+  const stat = await fs.lstat(realPath, { bigint: true }).catch((cause: unknown) => {
+    throw new InstallBaseChangedError(cause);
+  });
+  if (!stat.isDirectory()) {
+    throw new InstallBaseChangedError();
   }
-  const currentRealPath = await fs.realpath(params.installBaseDir);
-  if (currentRealPath !== params.expectedRealPath) {
-    throw new Error(INSTALL_BASE_CHANGED_ERROR_MESSAGE);
+  return stat;
+}
+
+async function assertCanonicalInstallBaseStable(expected: InstallBaseSnapshot): Promise<void> {
+  const identity = await readCanonicalInstallBaseIdentity(expected.realPath);
+  if (!sameFileIdentity(expected.identity, identity)) {
+    throw new InstallBaseChangedError();
   }
+}
+
+async function assertInstallBaseStable(
+  installBaseDir: string,
+  expected: InstallBaseSnapshot,
+): Promise<void> {
+  const currentRealPath = await fs.realpath(installBaseDir).catch((cause: unknown) => {
+    throw new InstallBaseChangedError(cause);
+  });
+  if (currentRealPath !== expected.realPath) {
+    throw new InstallBaseChangedError();
+  }
+  // Verify the directory we will mutate after resolving the configured path.
+  const configuredBase = await fs.stat(installBaseDir, { bigint: true }).catch((cause: unknown) => {
+    throw new InstallBaseChangedError(cause);
+  });
+  if (!configuredBase.isDirectory() || !sameFileIdentity(expected.identity, configuredBase)) {
+    throw new InstallBaseChangedError();
+  }
+  await assertCanonicalInstallBaseStable(expected);
 }
 
 async function cleanupInstallTempDir(dirPath: string | null): Promise<void> {
@@ -185,10 +216,11 @@ export async function installPackageDir(params: {
 }): Promise<{ ok: true } | { ok: false; error: string; code?: string }> {
   params.logger?.info?.(`Installing to ${params.targetDir}…`);
   const installBaseDir = path.dirname(params.targetDir);
-  let initialInstallBaseRealPath: string;
+  let installBase: InstallBaseSnapshot;
   try {
     await fs.mkdir(installBaseDir, { recursive: true });
-    initialInstallBaseRealPath = await fs.realpath(installBaseDir);
+    const realPath = await fs.realpath(installBaseDir);
+    installBase = { realPath, identity: await readCanonicalInstallBaseIdentity(realPath) };
     await assertInstallBoundaryPaths({
       installBaseDir,
       candidatePaths: [params.targetDir],
@@ -203,11 +235,11 @@ export async function installPackageDir(params: {
       installBaseDir,
       targetDir: params.targetDir,
     }));
-    if (installBaseRealPath !== initialInstallBaseRealPath) {
-      throw new Error(INSTALL_BASE_CHANGED_ERROR_MESSAGE);
+    if (installBaseRealPath !== installBase.realPath) {
+      throw new InstallBaseChangedError();
     }
   } catch (err) {
-    if (isInstallBaseChangedError(err)) {
+    if (err instanceof InstallBaseChangedError) {
       params.logger?.warn?.(INSTALL_BASE_CHANGED_ABORT_WARNING);
     }
     return { ok: false, error: `${params.copyErrorPrefix}: ${String(err)}` };
@@ -219,15 +251,21 @@ export async function installPackageDir(params: {
     params.sourceHardlinks ?? DEFAULT_INSTALL_SOURCE_HARDLINKS,
   );
   const fail = async (error: string, cause?: unknown) => {
-    const installBaseChanged = isInstallBaseChangedError(cause);
-    if (installBaseChanged) {
-      params.logger?.warn?.(INSTALL_BASE_CHANGED_ABORT_WARNING);
-    } else {
-      await restoreBackup();
-      if (stageDir) {
-        await cleanupInstallTempDir(stageDir);
-        stageDir = null;
+    try {
+      if (cause instanceof InstallBaseChangedError) {
+        throw cause;
       }
+      if (stageDir || backupDir) {
+        await assertInstallBaseStable(installBaseDir, installBase);
+      }
+    } catch {
+      params.logger?.warn?.(INSTALL_BASE_CHANGED_ABORT_WARNING);
+      return { ok: false as const, error };
+    }
+    await restoreBackup();
+    if (stageDir) {
+      await cleanupInstallTempDir(stageDir);
+      stageDir = null;
     }
     return { ok: false as const, error };
   };
@@ -252,6 +290,7 @@ export async function installPackageDir(params: {
       installBaseDir: installBaseRealPath,
       candidatePaths: [canonicalTargetDir],
     });
+    await assertCanonicalInstallBaseStable(installBase);
     stageDir = await fs.mkdtemp(path.join(installBaseRealPath, ".openclaw-install-stage-"));
     await fs.cp(params.sourceDir, stageDir, {
       recursive: true,
@@ -317,15 +356,13 @@ export async function installPackageDir(params: {
     const backupRoot = path.join(installBaseRealPath, ".openclaw-install-backups");
     backupDir = path.join(backupRoot, `${path.basename(canonicalTargetDir)}-${Date.now()}`);
     try {
+      await assertCanonicalInstallBaseStable(installBase);
       await fs.mkdir(backupRoot, { recursive: true });
       await assertInstallBoundaryPaths({
         installBaseDir: installBaseRealPath,
         candidatePaths: [backupDir],
       });
-      await assertInstallBaseStable({
-        installBaseDir,
-        expectedRealPath: installBaseRealPath,
-      });
+      await assertInstallBaseStable(installBaseDir, installBase);
       await movePathWithCopyFallback({
         from: canonicalTargetDir,
         sourceHardlinks,
@@ -337,10 +374,7 @@ export async function installPackageDir(params: {
   }
 
   try {
-    await assertInstallBaseStable({
-      installBaseDir,
-      expectedRealPath: installBaseRealPath,
-    });
+    await assertInstallBaseStable(installBaseDir, installBase);
     await movePathWithCopyFallback({
       from: stageDir,
       sourceHardlinks,
@@ -353,12 +387,9 @@ export async function installPackageDir(params: {
 
   if (backupDir) {
     try {
-      await assertInstallBaseStable({
-        installBaseDir,
-        expectedRealPath: installBaseRealPath,
-      });
+      await assertInstallBaseStable(installBaseDir, installBase);
     } catch (err) {
-      if (isInstallBaseChangedError(err)) {
+      if (err instanceof InstallBaseChangedError) {
         params.logger?.warn?.(INSTALL_BASE_CHANGED_BACKUP_WARNING);
       }
       backupDir = null;

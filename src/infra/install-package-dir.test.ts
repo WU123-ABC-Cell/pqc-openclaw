@@ -277,6 +277,68 @@ describe("installPackageDir", () => {
     ).resolves.toHaveLength(0);
   });
 
+  it.each([
+    "identity mismatch",
+    "publish inspection failure",
+    "cleanup inspection failure",
+  ] as const)(
+    "preserves the existing install when the base cannot be verified (%s)",
+    async (operation) => {
+      await fixtureRootTracker.setup();
+      const fixtureRoot = await fixtureRootTracker.make("case");
+      const { installBaseDir, sourceDir, targetDir } =
+        await createExistingInstallFixture(fixtureRoot);
+      const canonicalBase = await fs.realpath(installBaseDir);
+      const warnings: string[] = [];
+      const originalLstat = fs.lstat.bind(fs);
+
+      const result = await installPackageDir({
+        sourceDir,
+        targetDir,
+        mode: "update",
+        timeoutMs: 1_000,
+        copyErrorPrefix: "failed to copy plugin",
+        hasDeps: false,
+        depsLogMessage: "Installing deps",
+        logger: { warn: (message) => warnings.push(message) },
+        afterCopy: () => {
+          vi.spyOn(fs, "lstat").mockImplementation(async (...args) => {
+            if (args[0] !== canonicalBase) {
+              return originalLstat(...args);
+            }
+            if (operation === "identity mismatch") {
+              const observedIdentity = await originalLstat(canonicalBase, { bigint: true });
+              observedIdentity.ino += 1n;
+              return observedIdentity;
+            }
+            throw Object.assign(new Error("Cannot inspect install base"), { code: "EIO" });
+          });
+          if (operation === "cleanup inspection failure") {
+            throw new Error("validation failed");
+          }
+        },
+      });
+
+      expect(result).toEqual({
+        ok: false,
+        error:
+          operation === "cleanup inspection failure"
+            ? "post-copy validation failed: Error: validation failed"
+            : "failed to copy plugin: Error: install base directory changed during install",
+      });
+      expect(warnings).toEqual([
+        "Install base directory changed during install; aborting staged publish.",
+      ]);
+      await expect(fs.readFile(path.join(targetDir, "marker.txt"), "utf8")).resolves.toBe("old");
+      await expect(
+        listMatchingDirs(installBaseDir, ".openclaw-install-stage-"),
+      ).resolves.toHaveLength(1);
+      await expect(
+        listMatchingDirs(installBaseDir, ".openclaw-install-backups"),
+      ).resolves.toHaveLength(0);
+    },
+  );
+
   it("restores the original install if publish rename fails", async () => {
     await fixtureRootTracker.setup();
     const fixtureRoot = await fixtureRootTracker.make("case");
