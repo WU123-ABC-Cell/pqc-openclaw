@@ -1,0 +1,47 @@
+name: Install base identity regression
+
+on:
+  push:
+    branches: [review/install-base-identity-ci-20261213]
+    paths: [.github/workflows/review-install-base-identity-20261213.yml]
+
+permissions:
+  contents: read
+
+env:
+  CANDIDATE_SHA: 8a654db6ef58fa2118e9ffa719292eecd329c604
+  OPENCLAW_VITEST_MAX_WORKERS: "2"
+
+jobs:
+  install-regression:
+    name: Install base identity (Linux, Node 24.16.0)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out the exact install candidate
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+
+      - name: Verify actual checkout
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          printf 'Product checkout %s\n' "$actual"
+          test "$actual" = "$CANDIDATE_SHA"
+
+      - name: Install locked dependencies
+        uses: ./.github/actions/setup-node-env
+        with:
+          node-version: "24.16.0"
+          frozen-lockfile: "true"
+          install-bun: "false"
+
+      - name: Run focused install and import boundary tests
+        run: |
+          set -euo pipefail
+          unset OPENCLAW_APPLY_PATCH_NATIVE_DELETE FS_SAFE_NATIVE_MODE OPENCLAW_FS_SAFE_NATIVE_MODE
+          node scripts/run-vitest.mjs run src/infra/install-package-dir.test.ts src/infra/fs-safe-import-boundary.test.ts \
+            --reporter=verbose \
+            -t 'keeps the existing install in place when staged validation fails|restores the original install if publish rename fails|publishes through the staged-copy path when source hardlinks are rejected|preserves the existing install when the base cannot be verified|fs-safe import boundary'
