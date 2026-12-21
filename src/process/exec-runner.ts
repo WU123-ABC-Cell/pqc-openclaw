@@ -1,6 +1,7 @@
 import process from "node:process";
 import { expectDefined } from "@openclaw/normalization-core";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
+import { groupPrefix } from "../infra/isolated-supervisor.js";
 import {
   decodeWindowsOutputBuffer,
   resolveWindowsConsoleEncoding,
@@ -42,6 +43,7 @@ const WINDOWS_CLOSE_STATE_POLL_MS = 10;
 type CommandTerminationReason = SpawnResult["termination"] | "output-limit";
 
 export type CommandOptions = {
+  isolatedNpmDescriptor?: number;
   timeoutMs?: number;
   cwd?: string;
   input?: string | Uint8Array;
@@ -101,7 +103,32 @@ async function runCommandWithOutputEncoding(
   const resolvedTimeoutMs =
     typeof timeoutMs === "number" ? resolveTimerTimeoutMs(timeoutMs, 1) : undefined;
   const hasInput = input !== undefined;
-  const stdio = resolveCommandStdio({ hasInput, preferInherit: true });
+  const channels = resolveCommandStdio({ hasInput, preferInherit: true });
+  const descriptor = options.isolatedNpmDescriptor;
+  if (descriptor !== undefined) {
+    const prefix = groupPrefix(descriptor);
+    if (
+      process.platform !== "linux" ||
+      process.arch !== "x64" ||
+      !Number.isSafeInteger(descriptor) ||
+      descriptor < 3 ||
+      descriptor > 255 ||
+      !prefix.every((value, index) => argv[index] === value) ||
+      argv[prefix.length] !== "npm" ||
+      argv[prefix.length + 1] !== "install" ||
+      !argv.includes("--ignore-scripts", prefix.length + 2)
+    ) {
+      throw new Error("invalid isolated dependency lease");
+    }
+  }
+  const stdio =
+    descriptor === undefined
+      ? channels
+      : ([
+          ...channels,
+          ...Array.from({ length: descriptor - 3 }, () => "ignore" as const),
+          "inherit",
+        ] as const);
 
   if (signal?.aborted) {
     return {

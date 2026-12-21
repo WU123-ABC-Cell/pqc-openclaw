@@ -10,9 +10,10 @@ import {
   ML_KEM_768_CIPHERTEXT_BYTES,
   ML_KEM_768_PUBLIC_KEY_BYTES,
   ML_KEM_768_SECRET_KEY_BYTES,
-  OPENCLAW_PQC_DM_PREFIX,
+  OPENCLAW_PQC_DM_EVENT_KIND,
 } from "./nip44-v2.js";
 
+const DM_ENVELOPE_PREFIX = "ocpqc1:";
 const ALICE = "ab".repeat(32);
 const BOB = "22".repeat(32);
 
@@ -48,13 +49,17 @@ describe("OpenClaw PQC DM v1", () => {
   }
 
   function mutateRaw(envelope: string, offset: number): string {
-    const raw = Buffer.from(envelope.slice(OPENCLAW_PQC_DM_PREFIX.length), "base64url");
+    const raw = Buffer.from(envelope.slice(DM_ENVELOPE_PREFIX.length), "base64url");
     raw.writeUInt8(raw.readUInt8(offset) ^ 1, offset);
-    return `${OPENCLAW_PQC_DM_PREFIX}${raw.toString("base64url")}`;
+    return `${DM_ENVELOPE_PREFIX}${raw.toString("base64url")}`;
   }
 
   it("round-trips through internally encapsulated and decapsulated ML-KEM", () => {
-    expect(decrypt(encrypt())).toBe("hello pqc nostr");
+    const envelope = encrypt();
+    expect(OPENCLAW_PQC_DM_EVENT_KIND).toBe(4444);
+    expect(envelope.startsWith(DM_ENVELOPE_PREFIX)).toBe(true);
+    expect(Buffer.from(envelope.slice(DM_ENVELOPE_PREFIX.length), "base64url")[0]).toBe(1);
+    expect(decrypt(envelope)).toBe("hello pqc nostr");
   });
 
   it("generates independent envelopes for repeated plaintext", () => {
@@ -72,10 +77,7 @@ describe("OpenClaw PQC DM v1", () => {
     ["mac", -1],
   ])("rejects a mutated %s", (_name, requestedOffset) => {
     const envelope = encrypt();
-    const rawLength = Buffer.from(
-      envelope.slice(OPENCLAW_PQC_DM_PREFIX.length),
-      "base64url",
-    ).length;
+    const rawLength = Buffer.from(envelope.slice(DM_ENVELOPE_PREFIX.length), "base64url").length;
     const offset = requestedOffset < 0 ? rawLength + requestedOffset : requestedOffset;
     expect(() => decrypt(mutateRaw(envelope, offset))).toThrow(/authentication failed/u);
   });
@@ -111,7 +113,7 @@ describe("OpenClaw PQC DM v1", () => {
 
   it("uses the NIP-44 power-of-two padding buckets", () => {
     const envelope = encrypt("x".repeat(257));
-    const raw = Buffer.from(envelope.slice(OPENCLAW_PQC_DM_PREFIX.length), "base64url");
+    const raw = Buffer.from(envelope.slice(DM_ENVELOPE_PREFIX.length), "base64url");
     const expectedCiphertextBytes = 2 + 320;
     expect(raw.length).toBe(1 + 32 + ML_KEM_768_CIPHERTEXT_BYTES + expectedCiphertextBytes + 32);
     expect(decrypt(envelope)).toBe("x".repeat(257));

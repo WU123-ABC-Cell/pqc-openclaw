@@ -11,8 +11,8 @@ import { hmac } from "@noble/hashes/hmac.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { ml_kem768 } from "@noble/post-quantum/ml-kem.js";
 
-export const OPENCLAW_PQC_DM_PREFIX = "ocpqc1:";
-const OPENCLAW_PQC_DM_VERSION = 1;
+const DM_ENVELOPE_PREFIX = "ocpqc1:";
+const DM_ENVELOPE_VERSION = 1;
 export const OPENCLAW_PQC_DM_EVENT_KIND = 4444;
 export const ML_KEM_768_PUBLIC_KEY_BYTES = 1184;
 export const ML_KEM_768_SECRET_KEY_BYTES = 2400;
@@ -175,7 +175,7 @@ function computeMac(input: {
   identityContext: Uint8Array;
 }): Uint8Array {
   const authenticated = concatBytes(
-    Uint8Array.of(OPENCLAW_PQC_DM_VERSION),
+    Uint8Array.of(DM_ENVELOPE_VERSION),
     input.nonce,
     input.mlKemCiphertext,
     input.ciphertext,
@@ -250,13 +250,13 @@ export function encryptOpenClawPqcDmV1(input: OpenClawPqcDmEncryptInput): string
       identityContext,
     });
     const raw = concatBytes(
-      Uint8Array.of(OPENCLAW_PQC_DM_VERSION),
+      Uint8Array.of(DM_ENVELOPE_VERSION),
       nonce,
       encapsulated.cipherText,
       ciphertext,
       mac,
     );
-    return `${OPENCLAW_PQC_DM_PREFIX}${encodeBase64Url(raw)}`;
+    return `${DM_ENVELOPE_PREFIX}${encodeBase64Url(raw)}`;
   } finally {
     encapsulated.sharedSecret.fill(0);
     conversationKey.fill(0);
@@ -281,15 +281,15 @@ export function decryptOpenClawPqcDmV1(input: OpenClawPqcDmDecryptInput): string
     input.recipientMlKemSecretKey,
     ML_KEM_768_SECRET_KEY_BYTES,
   );
-  if (!input.envelope.startsWith(OPENCLAW_PQC_DM_PREFIX)) {
-    throw new Error(`OpenClaw PQC DM envelope must start with ${OPENCLAW_PQC_DM_PREFIX}`);
+  if (!input.envelope.startsWith(DM_ENVELOPE_PREFIX)) {
+    throw new Error(`OpenClaw PQC DM envelope must start with ${DM_ENVELOPE_PREFIX}`);
   }
-  const encoded = input.envelope.slice(OPENCLAW_PQC_DM_PREFIX.length);
+  const encoded = input.envelope.slice(DM_ENVELOPE_PREFIX.length);
   const raw = decodeCanonicalBase64Url("OpenClaw PQC DM envelope", encoded);
   if (raw.length < MIN_RAW_ENVELOPE_BYTES || raw.length > MAX_RAW_ENVELOPE_BYTES) {
     throw new Error("OpenClaw PQC DM envelope has an invalid size");
   }
-  if (raw[0] !== OPENCLAW_PQC_DM_VERSION) {
+  if (raw[0] !== DM_ENVELOPE_VERSION) {
     throw new Error(`Unsupported OpenClaw PQC DM version ${raw[0]}`);
   }
   const nonceStart = 1;
@@ -337,5 +337,5 @@ export function decryptOpenClawPqcDmV1(input: OpenClawPqcDmDecryptInput): string
 }
 
 export function isOpenClawPqcDmEnvelope(value: string): boolean {
-  return value.startsWith(OPENCLAW_PQC_DM_PREFIX);
+  return value.startsWith(DM_ENVELOPE_PREFIX);
 }

@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
 const repoRoot = resolveRepoRoot(import.meta.url);
-const jscpdBin = path.join(repoRoot, "node_modules", "jscpd", "bin", "jscpd");
+const jscpdBin = path.join(repoRoot, "node_modules", "jscpd", "run-jscpd.js");
 
 const targets = [
   ".github/actions",
@@ -21,7 +21,10 @@ const targets = [
   "test",
   "skills",
   "config",
+  "child",
+  "migration",
   "openclaw.mjs",
+  "recover-entry.mjs",
   "tsdown.ai.config.ts",
   "tsdown.config.ts",
   "vitest.config.ts",
@@ -65,8 +68,7 @@ const testIgnores = [
 const commonArgs = [
   "--format",
   "typescript,javascript",
-  "--gitignore",
-  "--noSymlinks",
+  // jscpd 5 honors .gitignore and skips symlinks by default.
   "--min-lines",
   "50",
   "--min-tokens",

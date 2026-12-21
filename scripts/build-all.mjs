@@ -240,6 +240,18 @@ export const BUILD_ALL_STEPS = [
     cache: undefined,
   },
   {
+    label: "copy-pilot-assets",
+    pilotOnly: true,
+    kind: "node",
+    args: ["scripts/copy-pilot-assets.mjs"],
+  },
+  {
+    label: "build-pilot-recovery",
+    pilotOnly: true,
+    kind: "node",
+    args: ["scripts/build-pilot-recovery.mjs"],
+  },
+  {
     label: "write-build-info",
     kind: "node",
     args: ["--import", "tsx", "scripts/write-build-info.ts"],
@@ -275,6 +287,8 @@ export const BUILD_ALL_PROFILES = {
     "check-plugin-sdk-exports",
     "copy-hook-metadata",
     "ui:build",
+    "copy-pilot-assets",
+    "build-pilot-recovery",
     "write-build-info",
     "write-cli-startup-metadata",
   ],
@@ -417,7 +431,7 @@ export function parseBuildAllArgs(argv) {
   return args;
 }
 
-export function resolveBuildAllSteps(profile = "full") {
+export function resolveBuildAllSteps(profile = "full", options = {}) {
   const labels = BUILD_ALL_PROFILES[profile];
   if (!labels) {
     throw new Error(`Unknown build profile: ${profile}`);
@@ -428,13 +442,32 @@ export function resolveBuildAllSteps(profile = "full") {
     throw new Error(`Build profile ${profile} references unknown steps: ${missing.join(", ")}`);
   }
   const envOverrides = BUILD_ALL_PROFILE_STEP_ENV[profile] ?? {};
-  return selected.map((step) => {
+  // Only the full Linux x64 package can ship the private entry and all its helpers together.
+  const pilot =
+    profile === "full" &&
+    options.env?.OPENCLAW_BUILD_PQC_INSTALL_PILOT === "1" &&
+    (options.platform ?? process.platform) === "linux" &&
+    (options.arch ?? process.arch) === "x64";
+  const steps = selected.filter((step) => !step.pilotOnly || pilot);
+  return steps.map((step) => {
     const env = envOverrides[step.label];
-    if (!env) {
+    const bundlesRuntime = step.label === "tsdown" || step.label === "tsdown-unified";
+    if (!env && !bundlesRuntime) {
       return step;
     }
     const mergedEnv = Object.assign({}, step.env, env);
     const merged = Object.assign({}, step, { env: mergedEnv });
+    if (bundlesRuntime) {
+      // Do not propagate an inherited marker to a runtime-only build.
+      mergedEnv.OPENCLAW_TSDOWN_PQC_INSTALL_PILOT = pilot ? "1" : "0";
+      if (pilot && step.label === "tsdown-unified") {
+        merged.cache = {
+          ...step.cache,
+          env: [...step.cache.env, "OPENCLAW_BUILD_PQC_INSTALL_PILOT"],
+          inputs: [...step.cache.inputs, "migration", "child", "pilot-pins.json"],
+        };
+      }
+    }
     // Self-built declarations need both the complete repository-owned type
     // graph and the flat declarations that this step generates after tsdown
     // clears dist. Canonical mode keeps its narrower generated-dts cache.
@@ -859,7 +892,7 @@ if (isMainModule()) {
     const buildEnv = resolveBuildAllEnvironment();
     const timings = [];
     let exitCode = 0;
-    for (const step of resolveBuildAllSteps(args.profile)) {
+    for (const step of resolveBuildAllSteps(args.profile, { env: buildEnv })) {
       const startedAt = performance.now();
       const cacheState = resolveBuildAllStepCacheState(step, { env: buildEnv });
       let stepToRun = step;

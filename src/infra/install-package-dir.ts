@@ -3,9 +3,11 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { isRecord as isObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { runCommandWithTimeout, type SpawnResult } from "../process/exec.js";
+import { isolatedPublisher, npmLock } from "./entry-scope.js";
 import { sameFileIdentity, type FileIdentityStat } from "./fs-safe-advanced.js";
 import { pathExists } from "./fs-safe.js";
 import { assertCanonicalPathWithinBase } from "./install-safe-path.js";
+import { groupPrefix } from "./isolated-supervisor.js";
 import { tryReadJson, writeJson } from "./json-files.js";
 import { movePathWithCopyFallback } from "./replace-file.js";
 import { createSafeNpmInstallArgs, createSafeNpmInstallEnv } from "./safe-package-install.js";
@@ -245,6 +247,146 @@ export async function installPackageDir(params: {
     return { ok: false, error: `${params.copyErrorPrefix}: ${String(err)}` };
   }
 
+  // Scoped dependency installs require the root lock and supervised npm completion.
+  const experiment =
+    process.platform === "linux" && process.arch === "x64"
+      ? isolatedPublisher.getStore()
+      : undefined;
+  const lease = experiment && params.hasDeps ? npmLock.getStore() : undefined;
+  if (experiment && params.hasDeps) {
+    try {
+      if (
+        !lease ||
+        lease.root !== installBaseRealPath ||
+        !Number.isSafeInteger(lease.fd) ||
+        lease.fd < 3 ||
+        lease.fd > 255
+      ) {
+        throw new Error("unavailable dependency lock");
+      }
+      lease.confirm(lease.fd);
+    } catch {
+      return { ok: false, error: "dependency lock unavailable" };
+    }
+  }
+  async function preparePackage(
+    stageDir: string,
+  ): Promise<{ ok: true } | { ok: false; error: string; code?: string; cause?: unknown }> {
+    const failed = (error: string, cause: unknown) => ({ ok: false as const, error, cause });
+    try {
+      await params.afterCopy?.(stageDir);
+    } catch (err) {
+      return failed(`post-copy validation failed: ${String(err)}`, err);
+    }
+
+    if (params.hasDeps) {
+      try {
+        await sanitizeManifestForNpmInstall(stageDir);
+        const hiddenProjectNpmConfig = await hideProjectNpmConfigForInstall(stageDir);
+        params.logger?.info?.(params.depsLogMessage);
+        let unresolved = false;
+        let completed = false;
+        const npmRes = await (async () => {
+          try {
+            lease?.confirm(lease.fd);
+            const outcome = await runCommandWithTimeout(
+              // Plugins install into isolated directories, so omitting peer deps can strip
+              // runtime requirements that npm would otherwise materialize for the package.
+              // Verified on Blacksmith Ubuntu/Node 24/npm 11: `--silent` can make npm fail
+              // with empty stdout/stderr for bad specs like `workspace:^`; `--loglevel=error`
+              // stays quiet on success while preserving the actionable npm failure text.
+              [
+                ...(lease ? groupPrefix(lease.fd) : []),
+                "npm",
+                ...createSafeNpmInstallArgs({ omitDev: true, loglevel: "error" }),
+              ],
+              {
+                timeoutMs: Math.max(params.timeoutMs, 300_000),
+                cwd: stageDir,
+                ...(lease ? { isolatedNpmDescriptor: lease.fd } : {}),
+                env: createSafeNpmInstallEnv(process.env, { npmConfigCwd: stageDir }),
+              },
+            );
+            completed = outcome.code === 0;
+            return outcome;
+          } finally {
+            if (lease) {
+              const records = path.join(path.dirname(lease.root), "records");
+              const hasRecord = async (name: string) => {
+                try {
+                  await fs.lstat(path.join(records, name));
+                  return true;
+                } catch (error) {
+                  if (isObjectRecord(error) && error.code === "ENOENT") {
+                    return false;
+                  }
+                  throw error;
+                }
+              };
+              unresolved =
+                (await hasRecord(".dependency-running")) ||
+                (await hasRecord(`.dependency-failed-${path.basename(canonicalTargetDir)}`)) ||
+                !completed ||
+                !(await hasRecord(`.dependency-ready-${path.basename(canonicalTargetDir)}`));
+            }
+            // Never mutate staged configuration if supervision ended without a reliable result.
+            if (!unresolved) {
+              await restoreProjectNpmConfigAfterInstall(hiddenProjectNpmConfig);
+            }
+          }
+        })();
+        if (unresolved && npmRes.code === 0) {
+          return failed("npm install failed: dependency group unresolved", undefined);
+        }
+        if (npmRes.code !== 0) {
+          return failed(
+            `npm install failed: ${formatNpmDependencyInstallFailure(npmRes)}`,
+            undefined,
+          );
+        }
+      } catch (error) {
+        return failed(`npm install failed: ${String(error)}`, error);
+      }
+    }
+
+    if (params.afterInstall) {
+      try {
+        const postInstallResult = await params.afterInstall(stageDir);
+        if (!postInstallResult.ok) {
+          return postInstallResult;
+        }
+      } catch (err) {
+        return failed(`post-install validation failed: ${String(err)}`, err);
+      }
+    }
+
+    return { ok: true };
+  }
+
+  if (experiment) {
+    try {
+      await assertInstallBaseStable(installBaseDir, installBase);
+    } catch {
+      params.logger?.warn?.(INSTALL_BASE_CHANGED_ABORT_WARNING);
+      return { ok: false, error: INSTALL_BASE_CHANGED_ERROR_MESSAGE };
+    }
+    return experiment({
+      root: installBaseRealPath,
+      expectedRoot: installBase.identity,
+      targetName: path.basename(canonicalTargetDir),
+      mode: params.mode,
+      source: params.sourceDir,
+      sourceHardlinks: params.sourceHardlinks ?? DEFAULT_INSTALL_SOURCE_HARDLINKS,
+      hasDeps: params.hasDeps,
+      warn: (message) => params.logger?.warn?.(message),
+      preparePackage: async (input) => {
+        const result = await preparePackage(input);
+        await assertInstallBaseStable(installBaseDir, installBase);
+        return result;
+      },
+    });
+  }
+
   let stageDir: string | null = null;
   let backupDir: string | null = null;
   const sourceHardlinks = resolveMoveSourceHardlinks(
@@ -303,53 +445,9 @@ export async function installPackageDir(params: {
     return await fail(`${params.copyErrorPrefix}: ${String(err)}`, err);
   }
 
-  try {
-    await params.afterCopy?.(stageDir);
-  } catch (err) {
-    return await fail(`post-copy validation failed: ${String(err)}`, err);
-  }
-
-  if (params.hasDeps) {
-    try {
-      await sanitizeManifestForNpmInstall(stageDir);
-      const hiddenProjectNpmConfig = await hideProjectNpmConfigForInstall(stageDir);
-      params.logger?.info?.(params.depsLogMessage);
-      const npmRes = await (async () => {
-        try {
-          return await runCommandWithTimeout(
-            // Plugins install into isolated directories, so omitting peer deps can strip
-            // runtime requirements that npm would otherwise materialize for the package.
-            // Verified on Blacksmith Ubuntu/Node 24/npm 11: `--silent` can make npm fail
-            // with empty stdout/stderr for bad specs like `workspace:^`; `--loglevel=error`
-            // stays quiet on success while preserving the actionable npm failure text.
-            ["npm", ...createSafeNpmInstallArgs({ omitDev: true, loglevel: "error" })],
-            {
-              timeoutMs: Math.max(params.timeoutMs, 300_000),
-              cwd: stageDir,
-              env: createSafeNpmInstallEnv(process.env, { npmConfigCwd: stageDir }),
-            },
-          );
-        } finally {
-          await restoreProjectNpmConfigAfterInstall(hiddenProjectNpmConfig);
-        }
-      })();
-      if (npmRes.code !== 0) {
-        return await fail(`npm install failed: ${formatNpmDependencyInstallFailure(npmRes)}`);
-      }
-    } catch (error) {
-      return await fail(`npm install failed: ${String(error)}`, error);
-    }
-  }
-
-  if (params.afterInstall) {
-    try {
-      const postInstallResult = await params.afterInstall(stageDir);
-      if (!postInstallResult.ok) {
-        return await failWithCode(postInstallResult);
-      }
-    } catch (err) {
-      return await fail(`post-install validation failed: ${String(err)}`, err);
-    }
+  const preparation = await preparePackage(stageDir);
+  if (!preparation.ok) {
+    return await failWithCode(preparation, preparation.cause);
   }
 
   if (params.mode === "update" && (await pathExists(canonicalTargetDir))) {

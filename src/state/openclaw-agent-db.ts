@@ -89,7 +89,7 @@ export {
  * per pathname, protected with private file modes, and registered in the shared
  * OpenClaw state database for discovery and maintenance.
  */
-const OPENCLAW_AGENT_DB_SLOW_OPEN_MS = 1_000;
+const SLOW_AGENT_DB_OPEN_THRESHOLD_MS = 1_000;
 
 export class IncognitoAgentDatabasePathCollisionError extends Error {
   readonly path: string;
@@ -166,14 +166,14 @@ function logSlowAgentDatabaseOpen(params: {
   elapsedMs: number;
   path: string;
 }): void {
-  if (params.elapsedMs < OPENCLAW_AGENT_DB_SLOW_OPEN_MS) {
+  if (params.elapsedMs < SLOW_AGENT_DB_OPEN_THRESHOLD_MS) {
     return;
   }
   agentDbLog.warn("slow OpenClaw agent database open", {
     agentId: params.agentId,
     elapsedMs: params.elapsedMs,
     path: params.path,
-    thresholdMs: OPENCLAW_AGENT_DB_SLOW_OPEN_MS,
+    thresholdMs: SLOW_AGENT_DB_OPEN_THRESHOLD_MS,
   });
 }
 

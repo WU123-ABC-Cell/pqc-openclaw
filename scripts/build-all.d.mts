@@ -16,6 +16,7 @@ export type BuildAllStep = {
   pnpmArgs?: string[];
   env?: NodeJS.ProcessEnv;
   windowsNodeOptions?: string;
+  pilotOnly?: boolean;
   cache?: {
     env?: string[];
     inputs: BuildCacheEntry[];
@@ -48,7 +49,10 @@ export const BUILD_ALL_PROFILE_STEP_ENV: Record<string, Record<string, NodeJS.Pr
 
 export function buildAllUsage(): string;
 export function parseBuildAllArgs(argv: string[]): { help: boolean; profile: string };
-export function resolveBuildAllSteps(profile?: string): BuildAllStep[];
+export function resolveBuildAllSteps(
+  profile?: string,
+  options?: { env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform; arch?: NodeJS.Architecture },
+): BuildAllStep[];
 export function resolveBuildAllEnvironment(
   env?: NodeJS.ProcessEnv,
   now?: () => Date,

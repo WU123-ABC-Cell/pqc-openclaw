@@ -5,8 +5,6 @@ import {
   createNostrPqcKeyAnnouncementEvent,
   discoverNostrPqcKeyAnnouncement,
   fingerprintMlKemPublicKey,
-  OPENCLAW_PQC_KEY_EVENT_D_TAG,
-  OPENCLAW_PQC_KEY_EVENT_KIND,
   parseNostrPqcKeyAnnouncement,
 } from "./nostr-pqc-key-announcement.js";
 
@@ -29,8 +27,9 @@ describe("Nostr PQC key announcements", () => {
     });
 
     const parsed = parseNostrPqcKeyAnnouncement(event);
-    expect(event.kind).toBe(OPENCLAW_PQC_KEY_EVENT_KIND);
-    expect(event.tags).toContainEqual(["d", OPENCLAW_PQC_KEY_EVENT_D_TAG]);
+    expect(event.kind).toBe(30078);
+    expect(JSON.parse(event.content)).toMatchObject({ version: 1, algorithm: "ML-KEM-768" });
+    expect(event.tags).toContainEqual(["d", "openclaw-pqc-dm-key-v1"]);
     expect(parsed).toMatchObject({ eventId: event.id, createdAt: 123 });
     expect(parsed?.fingerprint).toBe(fingerprintMlKemPublicKey(parsed?.publicKey ?? ""));
   });
@@ -80,7 +79,7 @@ describe("Nostr PQC key announcements", () => {
 
     const event = createNostrPqcKeyAnnouncementEvent({ secretKey, publicKey });
     const ambiguous = structuredClone(event);
-    ambiguous.tags.push(["d", OPENCLAW_PQC_KEY_EVENT_D_TAG]);
+    ambiguous.tags.push(["d", "openclaw-pqc-dm-key-v1"]);
     expect(parseNostrPqcKeyAnnouncement(ambiguous)).toBeNull();
   });
 

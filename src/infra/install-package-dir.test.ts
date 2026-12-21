@@ -2,10 +2,13 @@
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runCommandWithTimeout, type CommandOptions, type SpawnResult } from "../process/exec.js";
 import { createSuiteTempRootTracker } from "../test-helpers/temp-dir.js";
+import { isolatedPublisher, npmLock } from "./entry-scope.js";
 import { installPackageDir } from "./install-package-dir.js";
+import { groupPrefix } from "./isolated-supervisor.js";
 
 vi.mock("../process/exec.js", async () => {
   const actual = await vi.importActual<typeof import("../process/exec.js")>("../process/exec.js");
@@ -100,39 +103,6 @@ async function rebindInstallBasePath(params: {
     params.installBaseDir,
     process.platform === "win32" ? "junction" : undefined,
   );
-}
-
-async function withInstallBaseReboundOnRealpathCall<T>(params: {
-  installBaseDir: string;
-  preservedDir: string;
-  outsideTarget: string;
-  rebindAtCall: number;
-  run: () => Promise<T>;
-}): Promise<T> {
-  const installBasePath = normalizeComparablePath(params.installBaseDir);
-  const realRealpath = fs.realpath.bind(fs);
-  let installBaseRealpathCalls = 0;
-  const realpathSpy = vi
-    .spyOn(fs, "realpath")
-    .mockImplementation(async (...args: Parameters<typeof fs.realpath>) => {
-      const filePath = normalizeComparablePath(String(args[0]));
-      if (filePath === installBasePath) {
-        installBaseRealpathCalls += 1;
-        if (installBaseRealpathCalls === params.rebindAtCall) {
-          await rebindInstallBasePath({
-            installBaseDir: params.installBaseDir,
-            preservedDir: params.preservedDir,
-            outsideTarget: params.outsideTarget,
-          });
-        }
-      }
-      return await realRealpath(...args);
-    });
-  try {
-    return await params.run();
-  } finally {
-    realpathSpy.mockRestore();
-  }
 }
 
 async function createExistingInstallFixture(fixtureRoot: string) {
@@ -240,6 +210,88 @@ describe("installPackageDir", () => {
     vi.restoreAllMocks();
     await fixtureRootTracker.cleanup();
   });
+
+  describe.runIf(process.platform === "linux" && process.arch === "x64")(
+    "supervised dependency preparation",
+    () => {
+      async function setup() {
+        await fixtureRootTracker.setup();
+        const home = await fixtureRootTracker.make("lease");
+        const root = path.join(home, "plugins");
+        const stage = path.join(home, "stage");
+        await fs.mkdir(root);
+        await fs.mkdir(stage);
+        await fs.writeFile(path.join(stage, "package.json"), '{"name":"demo","version":"1.0.0"}');
+        const install = () =>
+          installPackageDir({
+            sourceDir: stage,
+            targetDir: path.join(root, "demo"),
+            mode: "install",
+            timeoutMs: 1000,
+            copyErrorPrefix: "copy",
+            hasDeps: true,
+            depsLogMessage: "install",
+          });
+        return { home, root, stage, install };
+      }
+
+      it("refuses to delegate without the directory lease", async () => {
+        const { root, install } = await setup();
+        const publish = vi.fn(async () => ({ ok: true as const }));
+        await expect(isolatedPublisher.run(publish, install)).resolves.toEqual({
+          ok: false,
+          error: "dependency lock unavailable",
+        });
+        expect(publish).not.toHaveBeenCalled();
+        expect(await fs.readdir(root)).toEqual([]);
+      });
+
+      it.each(["missing", "unreadable", "ready"] as const)(
+        "requires supervised completion when the record is %s",
+        async (status) => {
+          const { home, root, stage, install } = await setup();
+          const records = path.join(home, "records");
+          if (status === "ready") {
+            await fs.mkdir(records);
+            await fs.writeFile(path.join(records, ".dependency-ready-demo"), "ok");
+          } else if (status === "unreadable") {
+            await fs.writeFile(records, "not a directory");
+          }
+          const confirm = vi.fn();
+          const lease = { root, fd: 4, confirm };
+          const command = vi.mocked(runCommandWithTimeout).mockClear().mockResolvedValue({
+            code: 0,
+            stdout: "",
+            stderr: "",
+            signal: null,
+            killed: false,
+            termination: "exit",
+          });
+          const result = await npmLock.run(lease, () =>
+            isolatedPublisher.run((request) => request.preparePackage(stage), install),
+          );
+          expect(confirm).toHaveBeenCalledWith(4);
+          expect(command).toHaveBeenCalledTimes(1);
+          const [argv, options] = expectDefined(
+            command.mock.calls[0],
+            "supervised dependency install",
+          );
+          const prefix = groupPrefix(4);
+          expect(argv.slice(0, prefix.length + 2)).toEqual([...prefix, "npm", "install"]);
+          expect(argv).toContain("--ignore-scripts");
+          expect(options).toMatchObject({ isolatedNpmDescriptor: 4, cwd: stage });
+          if (status === "ready") {
+            expect(result).toEqual({ ok: true });
+          } else {
+            expect(result).toMatchObject({
+              ok: false,
+              error: expect.stringContaining("npm install failed"),
+            });
+          }
+        },
+      );
+    },
+  );
 
   it("keeps the existing install in place when staged validation fails", async () => {
     await fixtureRootTracker.setup();
@@ -575,31 +627,35 @@ describe("installPackageDir", () => {
       await createReboundInstallFixture({ fixtureRoot });
 
     const warnings: string[] = [];
-    await withInstallBaseReboundOnRealpathCall({
-      installBaseDir,
-      preservedDir: preservedInstallRoot,
-      outsideTarget: outsideInstallRoot,
-      rebindAtCall: 4,
-      run: async () => {
-        await expect(
-          installPackageDir({
-            sourceDir,
-            targetDir,
-            mode: "install",
-            timeoutMs: 1_000,
-            copyErrorPrefix: "failed to copy plugin",
-            hasDeps: false,
-            depsLogMessage: "Installing deps…",
-            logger: { warn: (message) => warnings.push(message) },
-          }),
-        ).resolves.toEqual({
-          ok: false,
-          error: "failed to copy plugin: Error: install base directory changed during install",
+    let stagedMarker: string | undefined;
+    const result = await installPackageDir({
+      sourceDir,
+      targetDir,
+      mode: "install",
+      timeoutMs: 1_000,
+      copyErrorPrefix: "failed to copy plugin",
+      hasDeps: false,
+      depsLogMessage: "Installing deps…",
+      logger: { warn: (message) => warnings.push(message) },
+      afterCopy: async (stageDir) => {
+        // Rebind at the staging boundary, independent of how often paths are resolved.
+        stagedMarker = await fs.readFile(path.join(stageDir, "marker.txt"), "utf8");
+        await rebindInstallBasePath({
+          installBaseDir,
+          preservedDir: preservedInstallRoot,
+          outsideTarget: outsideInstallRoot,
         });
       },
     });
 
-    await expectMissingPath(path.join(outsideInstallRoot, "demo", "marker.txt"));
+    expect(stagedMarker).toBe("new");
+    expect(await fs.realpath(installBaseDir)).toBe(await fs.realpath(outsideInstallRoot));
+    expect(result).toEqual({
+      ok: false,
+      error: "failed to copy plugin: Error: install base directory changed during install",
+    });
+    await expect(fs.readdir(outsideInstallRoot)).resolves.toEqual([]);
+    await expectMissingPath(path.join(preservedInstallRoot, "demo"));
     expect(warnings).toContain(
       "Install base directory changed during install; aborting staged publish.",
     );

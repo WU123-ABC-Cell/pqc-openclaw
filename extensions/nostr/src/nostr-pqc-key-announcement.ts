@@ -4,10 +4,10 @@ import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { openClawPqcDm } from "openclaw/plugin-sdk/security-runtime";
 import { publishNostrEventToRelay } from "./relay-publish.js";
 
-export const OPENCLAW_PQC_KEY_EVENT_KIND = 30078;
-export const OPENCLAW_PQC_KEY_EVENT_D_TAG = "openclaw-pqc-dm-key-v1";
-const OPENCLAW_PQC_KEY_VERSION = 1;
-const OPENCLAW_PQC_KEY_ALGORITHM = "ML-KEM-768";
+const KEY_ANNOUNCEMENT_KIND = 30078;
+const KEY_ANNOUNCEMENT_D_TAG = "openclaw-pqc-dm-key-v1";
+const KEY_ANNOUNCEMENT_VERSION = 1;
+const KEY_ANNOUNCEMENT_ALGORITHM = "ML-KEM-768";
 const DEFAULT_DISCOVERY_TIMEOUT_MS = 5_000;
 const MAX_ANNOUNCEMENT_CONTENT_BYTES = 4 * 1024;
 const MAX_FUTURE_SKEW_SEC = 5 * 60;
@@ -46,7 +46,7 @@ export function fingerprintMlKemPublicKey(encodedPublicKey: string): string {
 
 function hasAnnouncementDTag(event: Pick<Event, "tags">): boolean {
   const dTags = event.tags.filter((tag) => tag[0] === "d");
-  return dTags.length === 1 && dTags[0]?.[1] === OPENCLAW_PQC_KEY_EVENT_D_TAG;
+  return dTags.length === 1 && dTags[0]?.[1] === KEY_ANNOUNCEMENT_D_TAG;
 }
 
 export function createNostrPqcKeyAnnouncementEvent(params: {
@@ -57,17 +57,17 @@ export function createNostrPqcKeyAnnouncementEvent(params: {
 }): Event {
   const fingerprint = fingerprintMlKemPublicKey(params.publicKey);
   const content: AnnouncementContent = {
-    version: OPENCLAW_PQC_KEY_VERSION,
-    algorithm: OPENCLAW_PQC_KEY_ALGORITHM,
+    version: KEY_ANNOUNCEMENT_VERSION,
+    algorithm: KEY_ANNOUNCEMENT_ALGORITHM,
     publicKey: params.publicKey,
     fingerprint,
     ...(params.previousFingerprint ? { previousFingerprint: params.previousFingerprint } : {}),
   };
   return finalizeEvent(
     {
-      kind: OPENCLAW_PQC_KEY_EVENT_KIND,
+      kind: KEY_ANNOUNCEMENT_KIND,
       created_at: params.createdAt ?? Math.floor(Date.now() / 1000),
-      tags: [["d", OPENCLAW_PQC_KEY_EVENT_D_TAG]],
+      tags: [["d", KEY_ANNOUNCEMENT_D_TAG]],
       content: JSON.stringify(content),
     },
     params.secretKey,
@@ -79,7 +79,7 @@ export function parseNostrPqcKeyAnnouncement(
   expectedPubkey?: string,
 ): NostrPqcKeyAnnouncement | null {
   if (
-    event.kind !== OPENCLAW_PQC_KEY_EVENT_KIND ||
+    event.kind !== KEY_ANNOUNCEMENT_KIND ||
     !hasAnnouncementDTag(event) ||
     event.created_at > Math.floor(Date.now() / 1000) + MAX_FUTURE_SKEW_SEC ||
     Buffer.byteLength(event.content, "utf8") > MAX_ANNOUNCEMENT_CONTENT_BYTES ||
@@ -100,8 +100,8 @@ export function parseNostrPqcKeyAnnouncement(
   }
   const candidate = content as Partial<AnnouncementContent>;
   if (
-    candidate.version !== OPENCLAW_PQC_KEY_VERSION ||
-    candidate.algorithm !== OPENCLAW_PQC_KEY_ALGORITHM ||
+    candidate.version !== KEY_ANNOUNCEMENT_VERSION ||
+    candidate.algorithm !== KEY_ANNOUNCEMENT_ALGORITHM ||
     typeof candidate.publicKey !== "string" ||
     typeof candidate.fingerprint !== "string" ||
     (candidate.previousFingerprint !== undefined &&
@@ -187,9 +187,9 @@ export async function discoverNostrPqcKeyAnnouncement(params: {
               const subscription = pool.subscribeMany(
                 [relay],
                 {
-                  kinds: [OPENCLAW_PQC_KEY_EVENT_KIND],
+                  kinds: [KEY_ANNOUNCEMENT_KIND],
                   authors: [params.pubkey],
-                  "#d": [OPENCLAW_PQC_KEY_EVENT_D_TAG],
+                  "#d": [KEY_ANNOUNCEMENT_D_TAG],
                   limit: 1,
                 },
                 {

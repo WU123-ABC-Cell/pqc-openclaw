@@ -19,6 +19,17 @@ import {
 const OPENCLAW_CLI_ENV_VALUE = "1";
 
 describe("runCommandWithTimeout", () => {
+  it("rejects an isolated descriptor on unsupervised npm before attempting a spawn", async () => {
+    const signal = AbortSignal.abort();
+    const argv = ["npm", "install", "--ignore-scripts"];
+    await expect(runCommandWithTimeout(argv, { signal, isolatedNpmDescriptor: 4 })).rejects.toThrow(
+      "invalid isolated dependency lease",
+    );
+    await expect(runCommandWithTimeout(argv, { signal })).resolves.toMatchObject({
+      termination: "signal",
+    });
+  });
+
   it("never enables shell execution (Windows cmd.exe injection hardening)", () => {
     expect(
       shouldSpawnWithShell({
