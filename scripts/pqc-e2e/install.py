@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
 """
 pqc-fork-e2e-install.py — end-to-end round-trip test for
-scripts/install-pqc.sh. Since this script provisions system-level
-resources (system user, systemd unit, OS keyring) and requires
-root, this harness cannot run a full install inside a developer
-sandbox. Instead it verifies:
+scripts/install-pqc.sh. Exercise privileged preflight failures and run the
+sandbox installer against a small Git fixture without touching host services.
 
   1. bash -n syntax check.
   2. --help renders cleanly and lists every option the docstring
@@ -23,11 +21,8 @@ sandbox. Instead it verifies:
   6. The OS detection rejects unsupported OS strings with a clear
      error (run via a uname-mocked env that wraps uname).
 
-Why this exists: install-pqc.sh touches /etc/passwd, /etc/systemd,
-and the OS keyring. A typo in the script (e.g. `rm -rf /etc/...`
-with an empty variable) would have catastrophic consequences.
-Catching that in CI before the script reaches a real production
-host saves the operator from a very bad day.
+  7. Final status matches the files actually provisioned for every combination
+     of skip flags. Only pnpm is stubbed in the sandbox fixture.
 
 Run from the fork repo root:
   python3 scripts/pqc-e2e/install.py
@@ -35,6 +30,7 @@ or:
   python3 scripts/pqc-e2e/install.py --script path/to/install-pqc.sh
 """
 import argparse
+import itertools
 import os
 import re
 import shutil
@@ -42,6 +38,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 
 def log(msg):
@@ -55,6 +52,95 @@ def fail(msg):
 
 def run(*args, **kwargs):
     return subprocess.run(["bash", *args], capture_output=True, text=True, **kwargs)
+
+
+def check_sandbox_summaries(script, guard):
+    flags = ("--skip-build", "--skip-keyring", "--skip-systemd", "--skip-backup-timer")
+    node_version = subprocess.check_output(["node", "-p", "process.versions.node"], text=True).strip()
+    with tempfile.TemporaryDirectory(prefix="pqc-install-summary-") as tmp:
+        repo = Path(tmp, "source")
+        scripts = repo / "scripts"
+        scripts.mkdir(parents=True)
+        shutil.copyfile(guard, scripts / "check-wrap-key-recovery.py")
+        for name in ("healthcheck-pqc.sh", "backup-pqc.sh", "pqc-textfile-collector.sh"):
+            (scripts / name).touch()
+        (repo / "package.json").write_text('{"packageManager":"pnpm@1.0.0"}')
+        env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+        for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
+            env.pop(name, None)
+        for args in (
+            ["init", "-q"],
+            ["add", "."],
+            ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture"],
+        ):
+            subprocess.run(["git", *args], cwd=repo, env=env, check=True)
+        pnpm = Path(tmp, "pnpm")
+        pnpm.write_text("""#!/bin/sh
+case "$*" in
+  --version) echo 1.0.0 ;;
+  'install --frozen-lockfile') exit 0 ;;
+  'run build') test -z "$FAIL_BUILD" || exit 1; touch built ;;
+  'run build:native') touch native ;;
+  *) exit 1 ;;
+esac
+""")
+        pnpm.chmod(0o700)
+        env["PATH"] = tmp + os.pathsep + env["PATH"]
+
+        def install_to(root, options, *, fail_build=False):
+            root.mkdir(mode=0o700)
+            return run(
+                os.path.abspath(script), "--sandbox-root", str(root),
+                "--node-version", node_version, *options, cwd=repo, env={**env, "FAIL_BUILD": "1" if fail_build else ""},
+            )
+
+        failed = install_to(Path(tmp, "failed"), [], fail_build=True)
+        if (failed.returncode == 0 or "build failed" not in failed.stderr
+                or "installation summary" in failed.stdout):
+            fail("failed build must stop before the final summary")
+
+        for index, mask in enumerate(itertools.product((False, True), repeat=len(flags))):
+            skip_build, skip_key, skip_units, skip_timer = mask
+            options = [flag for flag, skip in zip(flags, mask) if skip]
+            root = Path(tmp, str(index))
+            result = install_to(root, options)
+            if result.returncode:
+                fail(f"sandbox {options} failed with exit code {result.returncode}")
+            _, marker, summary = result.stdout.partition("PQC OpenClaw installation summary")
+            if not marker or "Sandbox only" not in summary or any(flag not in summary for flag in options):
+                fail(f"sandbox {options}: missing summary or skipped option")
+            state = root / "var/lib/pqc-openclaw"
+            units = root / "etc/systemd/system"
+            install = root / "opt/pqc-openclaw"
+            key = state / "wrap-key.b64"
+            gateway = units / "pqc-openclaw.service"
+            timer = units / "pqc-openclaw-backup.timer"
+            checks = [
+                (skip_build, [install / "built", install / "native"], "Build: ", "completed"),
+                (skip_key, [key], "Wrap key: ", f"created {key}"),
+                (skip_units, [gateway, state / "openclaw.json"], "Systemd unit: ", str(gateway)),
+                (skip_units or skip_timer, [timer, timer.with_suffix(".service")],
+                 "Backup timer: ", str(timer)),
+            ]
+            for skip, paths, label, value in checks:
+                lines = [line.strip() for line in summary.splitlines() if line.strip().startswith(label)]
+                expected = label + ("skipped" if skip else value)
+                if len(lines) != 1 or not lines[0].startswith(expected):
+                    fail(f"sandbox {options}: expected {expected}")
+                if any(path.is_file() != (not skip) for path in paths):
+                    fail(f"sandbox {options}: files disagree with {expected}")
+                if skip and any(str(path) in summary for path in paths):
+                    fail(f"sandbox {options}: path advertised for skipped step {label}")
+                if not skip and label in ("Systemd unit: ", "Backup timer: ") and "(rendered only)" not in lines[0]:
+                    fail(f"sandbox {options}: missing render-only status for {label}")
+            token = (root / "etc/pqc-openclaw/openclaw.env").read_text().strip().split("=", 1)[1]
+            output = result.stdout + result.stderr
+            if token in output or (key.exists() and key.read_text().strip() in output):
+                fail(f"sandbox {options}: secret in installer output")
+            if "sudo systemctl" in output or "enabled and active" in output:
+                fail(f"sandbox {options}: unexpected host activation instructions")
+            if options and ("install complete" in output or "fork installed to" in output):
+                fail(f"sandbox {options}: unconditional success message")
 
 
 def main():
@@ -366,6 +452,10 @@ def main():
             retained_key = key_file.read()
         if raced.returncode != 0 or raced.stdout != "existing" or retained_key != original_key:
             fail("installer overwrote an existing concurrently provisioned wrap key")
+
+    if sys.platform.startswith("linux"):
+        log("10. compare sandbox output and files for all 16 skip combinations")
+        check_sandbox_summaries(args.script, guard)
 
     log("ALL CHECKS PASSED")
 
