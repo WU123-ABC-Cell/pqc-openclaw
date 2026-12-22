@@ -1,5 +1,13 @@
 [
   {
+    "source": "PQC OpenClaw user guide",
+    "target": "PQC OpenClaw 用户指南"
+  },
+  {
+    "source": "PQC submission evidence checklist",
+    "target": "PQC 投稿证据核对表"
+  },
+  {
     "source": "OpenClaw",
     "target": "OpenClaw"
   },

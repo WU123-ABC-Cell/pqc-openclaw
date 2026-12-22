@@ -1,3 +1,11 @@
+---
+title: "PQC OpenClaw user guide"
+summary: "Install the PQC fork for evaluation, start the gateway, and verify scheduled backups."
+read_when:
+  - Setting up an isolated PQC OpenClaw evaluation
+  - Checking gateway startup or backup scheduling
+---
+
 # USER_GUIDE — PQC OpenClaw Fork
 
 **Audience**: an end user who has just cloned this repo and wants to
@@ -20,53 +28,56 @@ with macOS 13+ and WSL2 Ubuntu noted where the steps differ.
 
 ## 0. What you have when this guide is done
 
-By the end of §6, you will have:
+On a fresh Linux installation, the gateway uses a private file-backed wrap
+key at `$STATE_DIR/wrap-key.b64` and listens on loopback port 18789 after
+you start it. Use test credentials and data.
 
-- A running `pqc-openclaw` daemon, listening on port 18789
-- A fresh mode-0600 file-backed wrap key at `$STATE_DIR/wrap-key.b64`
-- A rendered systemd unit on Linux; the operator enables it explicitly
-- Backup and Prometheus collector wrappers ready for operator-managed scheduling
-- A healthcheck you can run from cron or CI
-
-If you only need to _try it_ for an hour and throw it away, skip
-§3 (systemd), §4 (backup cron), and §6 (the persistent-state parts).
-§1, §2, §5, and the 5-line example in §0 are enough for a one-shot
-test on your laptop.
+With active systemd and `systemctl`, the installer **enables and starts the
+daily backup timer**. To omit it on a fresh install, add `--skip-backup-timer`
+to the command in §1.1. You start the gateway separately (§2.1) and schedule
+the Prometheus collector yourself.
 
 ---
 
 ## 1. Install
 
+Use the review branch for the examples below. Verify the printed commit
+against the revision you intend to test before installing. The hosted
+results in the [evidence checklist](/security/PAPER-SUBMISSION-CHECKLIST)
+apply only to the commit listed there.
+
+```sh
+git clone --branch review/linux-x64-install-recovery-20261221 \
+  https://github.com/WU123-ABC-Cell/pqc-openclaw.git
+cd pqc-openclaw
+git rev-parse HEAD
+```
+
 ### 1.1 Linux (Ubuntu 22.04+ / Debian 12+)
 
 ```sh
-# 1. Clone the fork
-git clone https://github.com/WU123-ABC-Cell/pqc-openclaw.git
-cd pqc-openclaw
-
-# 2. Install the Node.js version pinned by .nvmrc
+# Install the Node.js version pinned by .nvmrc
 curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.1/install.sh | bash
 source "$HOME/.nvm/nvm.sh"
 nvm install
 nvm use    # reads .nvmrc
 
-# 3. 1-command installer
+# Run the installer
 sudo bash scripts/install-pqc.sh
 ```
 
-The installer does, in order:
+The default Linux installer takes these steps.
 
-1. Enforces the requested Node version and repository-pinned pnpm version.
-2. Copies the exact committed workspace to the install root.
-3. Runs `pnpm install --frozen-lockfile`, then `pnpm run build`.
-4. Writes a fresh 32-byte file-backed key at `$STATE_DIR/wrap-key.b64` (0600).
-5. Installs the healthcheck, backup, and Prometheus collector wrappers.
-6. Renders the Linux systemd unit and creates `/etc/pqc-openclaw/openclaw.env` (root-owned, 0600).
+1. Check the requested Node version and repository-pinned pnpm version.
+2. Copy the committed workspace and install the healthcheck, backup, and Prometheus wrappers.
+3. Run `pnpm install --frozen-lockfile`, `pnpm run build`, and `pnpm run build:native`.
+4. Keep the existing wrap key or provision a fresh 32-byte key (mode 0600) for new state.
+5. Create the root-owned gateway token file at `/etc/pqc-openclaw/openclaw.env` (mode 0600) if missing.
+6. Initialize a local loopback gateway if neither current nor legacy configuration exists. Write the systemd units and activate the backup timer when systemd is available.
 
-On Linux, the installer builds runtime files with read access for the service
-account and defaults to the file-backed key. The installer
-creates a private local gateway configuration bound to loopback when neither
-the current nor the legacy configuration file exists.
+If the key is missing and the installer finds encrypted identities or cannot
+inspect existing state, stop and restore the original key. A new key cannot
+recover those identities.
 
 To keep an existing OS keyring deployment through a reinstall, make the service,
 account and key ID explicit in the root-owned environment file or a systemd
@@ -76,16 +87,12 @@ keyring can require an interactive unlock.
 ### 1.2 macOS 13+ (manual service management)
 
 ```sh
-# 1. Clone
-git clone https://github.com/WU123-ABC-Cell/pqc-openclaw.git
-cd pqc-openclaw
-
-# 2. Install the version pinned by .nvmrc
+# Install the version pinned by .nvmrc
 brew install nvm    # or use the nvm install script from 1.1
 nvm install
 nvm use
 
-# 3. The installer currently requires root even on macOS
+# The installer currently requires root even on macOS
 sudo bash scripts/install-pqc.sh --skip-systemd
 ```
 
@@ -95,25 +102,44 @@ paths. The Linux systemd flow below does not apply.
 
 ### 1.3 WSL2 Ubuntu (20.04+)
 
+Check the same conditions the Linux installer uses before following §1.1.
+
 ```sh
-# Same as 1.1, but the systemd unit does NOT auto-start in WSL.
-# Step 6's "systemctl enable" is harmless but does nothing.
-# To start the daemon manually, see §3.3.
+if [ -d /run/systemd/system ] && command -v systemctl >/dev/null; then
+  echo "Expect automatic backup timer activation"
+else
+  echo "Expect unit files only"
+fi
 ```
 
-WSL2 does not have systemd enabled by default (unless you enabled
-it with `systemd=true` in `/etc/wsl.conf`). For an evaluation that needs
-service management, use a Linux VM or container.
+Without active systemd or `systemctl`, the installer writes the units and
+warns that the timer could not start. Use the foreground command in §2.1
+and arrange backups separately.
 
 ### 1.4 Container (Docker / Podman)
 
-```sh
-git clone https://github.com/WU123-ABC-Cell/pqc-openclaw.git
-cd pqc-openclaw
+Use an isolated host or restrict inbound traffic. Follow the header in
+`docker-compose.pqc.yml` to prepare test secrets and host directories.
+Keep the same shell and mount settings throughout.
 
-# Prepare test secrets and host directories as described in the Compose header.
-# Build + run the evaluation recipe
-docker compose -f docker-compose.pqc.yml up -d
+```sh
+docker compose -f docker-compose.pqc.yml build openclaw-gateway
+```
+
+**Only for empty state**, initialize a CLI-only gateway with the following
+command. Skip this step on upgrades to preserve existing configuration.
+
+```sh
+docker compose -f docker-compose.pqc.yml run --rm --no-deps -T \
+  --entrypoint node openclaw-gateway dist/index.js config set --batch-json \
+  '[{"path":"gateway.mode","value":"local"},{"path":"gateway.controlUi.enabled","value":false}]'
+```
+
+Start the gateway and wait for its health check before invoking the CLI.
+
+```sh
+docker compose -f docker-compose.pqc.yml up -d --wait openclaw-gateway
+docker compose -f docker-compose.pqc.yml run --rm -T openclaw-cli health
 
 # Run the mounted healthcheck against container paths
 docker compose -f docker-compose.pqc.yml exec openclaw-gateway \
@@ -134,21 +160,17 @@ verify security settings on the target Docker host.
 ### 1.5 What `install-pqc.sh` accepts
 
 ```sh
-sudo bash scripts/install-pqc.sh \
-    --install-root /opt/pqc-openclaw \
-    --state-dir /var/lib/pqc-openclaw \
-    --service-user pqc-openclaw \
-    --node-version 24.16.0 \
-    --skip-keyring \
-    --skip-systemd \
-    --skip-build
+bash scripts/install-pqc.sh --help
 ```
 
-For a fully isolated Linux validation, `--sandbox-root PATH` requires an
-existing empty, non-symlink directory owned by the caller with mode 0700.
+- `--skip-backup-timer` omits the backup service and timer but keeps the gateway unit.
+- `--skip-systemd` skips all units and initial gateway configuration. Supply a local gateway configuration before manual startup.
+- `--skip-keyring` skips wrap-key file provisioning. Verify your key source before startup.
+- `--skip-build` skips the application and native addon builds. Verify both existing outputs before startup.
+- `--sandbox-root PATH` isolates the Linux installation and leaves host services alone. Use an existing empty directory owned by the caller with mode 0700 and no symlink.
 
-`--help` lists every flag with a one-liner. These defaults are for an
-isolated evaluation; this fork is not accepted for production keys or data.
+Neither systemd skip option disables a previously enabled timer. Check the
+actual schedule in §4 after a reinstall.
 
 ---
 
@@ -160,27 +182,35 @@ verifies each piece is healthy.
 
 ### 2.1 Start the daemon
 
-```sh
-# Linux (with systemd)
-sudo systemctl enable --now pqc-openclaw
+On Linux with systemd, start the gateway as a service.
 
-# WSL2 / manual foreground start
-sudo bash -c '
+```sh
+sudo systemctl daemon-reload
+sudo systemctl enable --now pqc-openclaw
+```
+
+Without systemd, run the gateway in the foreground using the default Linux
+paths and the generated loopback configuration.
+
+```sh
+sudo bash -ec '
   cd /opt/pqc-openclaw
   set -a; source /etc/pqc-openclaw/openclaw.env; set +a
-  exec runuser -u pqc-openclaw -- node dist/index.js gateway --bind 127.0.0.1 --port 18789
+  export OPENCLAW_STATE_DIR=/var/lib/pqc-openclaw
+  export OPENCLAW_WRAP_KEY_FILE="$OPENCLAW_STATE_DIR/wrap-key.b64"
+  exec runuser -u pqc-openclaw -- node dist/index.js gateway
 '
 ```
 
 ### 2.2 Smoke test the HTTP endpoint
 
 ```sh
-curl -fsS http://127.0.0.1:18789/healthz
-# → "OK"
+curl -fsS --retry 20 --retry-delay 1 --retry-connrefused --max-time 5 http://127.0.0.1:18789/healthz
+# → {"ok":true,"status":"live"}
 ```
 
-A 200 OK here means the gateway accepted the connection and
-responded. A 000 (connection refused) means the daemon is not
+A 200 OK here confirms liveness only. Check readiness separately.
+A connection refusal can mean the daemon is not
 listening yet — check `journalctl -u pqc-openclaw -n 50` (Linux)
 or `log show --predicate 'process == "pqc-openclaw"' --last 1m`
 (macOS).
@@ -225,7 +255,7 @@ sudo test -f /var/lib/pqc-openclaw/wrap-key.b64
 sudo stat -c '%a %U:%G %n' /var/lib/pqc-openclaw/wrap-key.b64
 ```
 
-Expect mode 600 and the configured service user/group. After an explicit OS
+Expect mode 600 and the configured service user as owner. After an explicit OS
 keyring migration, pass matching service/account values to the healthcheck.
 See [MLOCK](/security/MLOCK).
 
@@ -287,52 +317,69 @@ what `status:ok` / `status:fail` mean.
 
 ### 3.4 Update
 
-The fork is in active development. To update:
+Make a verified backup before stopping the gateway. The default backup
+preflight checks the running gateway. If the backup reports a warning,
+inspect it and confirm the archive passed verification before continuing.
 
 ```sh
-# 1. Stop the daemon
-sudo systemctl stop pqc-openclaw
-
-# 2. Take a pre-upgrade backup
-sudo bash /usr/local/bin/backup-pqc.sh --label pre-upgrade-$(date +%Y-%m-%d)
-
-# 3. Update the retained source checkout, then reinstall its committed tree.
-#    /opt/pqc-openclaw has no .git directory by design.
-git -C /srv/pqc-openclaw-source pull --ff-only
-sudo bash /srv/pqc-openclaw-source/scripts/install-pqc.sh
-
-# 4. Restart
-sudo systemctl start pqc-openclaw
-sudo bash /usr/local/bin/healthcheck-pqc.sh --json --skip-keyring
+sudo systemctl start pqc-openclaw-backup.service
+sudo journalctl -u pqc-openclaw-backup.service -n 20 --no-pager
 ```
 
-If `pnpm install --frozen-lockfile` fails, your `pnpm-lock.yaml`
-has drifted from upstream. Run `pnpm install` once (without
-`--frozen-lockfile`) and commit the updated `pnpm-lock.yaml`.
-See the repository `CHANGELOG.md` for what changed in the
-version you are upgrading to.
+Use the archive verification step in §4 for this run. If you schedule backups separately, use your
+own verified recovery point and repeat `--skip-backup-timer` on reinstall.
+
+From your source checkout, fetch and verify the exact revision you intend
+to install. The installed directory contains no Git metadata. Replace the
+placeholder with the reviewed commit before running these commands.
+
+```sh
+git fetch origin &&
+  git checkout --detach "REVIEWED_COMMIT_SHA" &&
+  git rev-parse HEAD
+```
+
+Once the commit matches, reinstall from that checkout. Restart only after
+the installer succeeds.
+
+```sh
+sudo systemctl stop pqc-openclaw &&
+  sudo bash scripts/install-pqc.sh &&
+  sudo systemctl daemon-reload &&
+  sudo systemctl start pqc-openclaw &&
+  curl -fsS --retry 20 --retry-delay 1 --retry-connrefused --max-time 5 http://127.0.0.1:18789/healthz &&
+  sudo bash /usr/local/bin/healthcheck-pqc.sh --json --skip-keyring
+```
+
+If the frozen install fails, stop the upgrade and check the error, the
+repository pnpm pin, and the committed lockfile before retrying. Keep the
+reviewed dependency versions intact.
 
 ---
 
 ## 4. Backups
 
-On Linux, the installer renders `pqc-openclaw-backup.service` and
-`pqc-openclaw-backup.timer` and enables the timer when systemd is active. The
-timer runs daily at 03:00 with up to 15 minutes of jitter and catches up after
-downtime. On WSL without systemd, the units are rendered but not enabled. Verify
-the schedule and run one on-demand backup before relying on it:
+The default Linux timer runs daily at 03:00 host time with up to 15 minutes
+of random delay. It catches up after downtime. On a systemd host, confirm
+the schedule and start one on-demand backup before relying on it.
 
 ```sh
 systemctl list-timers pqc-openclaw-backup.timer
 sudo systemctl start pqc-openclaw-backup.service
-sudo systemctl status pqc-openclaw-backup.service --no-pager
-ls -la /var/backups/pqc-openclaw/
-# Check retained archives and their matching .sha256 sidecars.
+sudo journalctl -u pqc-openclaw-backup.service -n 20 --no-pager
+```
 
-# Verify the most recent backup
-LATEST=$(ls -t /var/backups/pqc-openclaw/*.tar.gz | head -1)
-sudo bash /usr/local/bin/backup-pqc.sh --verify "$LATEST"
-# → "verify OK: ..."
+**Verify the archive from this run.** Find its `backup-complete` event in
+the journal and check the timestamp. Replace the placeholder below with the
+absolute `path` from that event. The default backup directory is private to
+the service account. Require the matching checksum file before invoking
+`--verify` because the script only warns when the checksum file is absent.
+Verification requires `sqlite3`.
+
+```sh
+archive="ABSOLUTE_PATH_FROM_BACKUP_EVENT"
+sudo -u pqc-openclaw test -s "$archive.sha256" &&
+  sudo -u pqc-openclaw bash /usr/local/bin/backup-pqc.sh --verify "$archive"
 ```
 
 The default local policy keeps one archive for each of the latest seven UTC
@@ -350,13 +397,15 @@ S3_ENDPOINT=https://s3.us-west-1.amazonaws.com   # optional, for non-AWS
 # S3_PREFIX=pqc-openclaw                          # optional, default shown
 ```
 
-Then trigger a one-shot:
+After configuring the systemd backup service environment, trigger a run.
 
 ```sh
-sudo bash /usr/local/bin/backup-pqc.sh --json | tee /tmp/backup.out
+sudo systemctl start pqc-openclaw-backup.service
+sudo journalctl -u pqc-openclaw-backup.service -n 20 --no-pager
 ```
 
-A 0 exit code means the tarball was written, sha256-verified, its current
+The backup script can exit with a warning (code 2) that systemd accepts.
+Check the script result in the journal. A script exit code of 0 means the tarball was written, sha256-verified, its current
 `state/openclaw.sqlite` database passed `PRAGMA integrity_check`, and (if
 configured) it was uploaded. Legacy archives containing `state.db` remain
 verifiable. The self-check runs before publication, so a corrupt database is
@@ -482,25 +531,27 @@ Use the probe in §6.1 to check the backend and execution environment; see
 ### 6.4 "How do I uninstall?"
 
 ```sh
-# 1. Stop the daemon
-sudo systemctl stop pqc-openclaw
-sudo systemctl disable pqc-openclaw
-
-# 2. Remove the systemd unit + binary scripts
-sudo rm /etc/systemd/system/pqc-openclaw.service
-sudo rm /usr/local/bin/healthcheck-pqc.sh /usr/local/bin/backup-pqc.sh \
-  /usr/local/bin/pqc-textfile-collector.sh
-
-# 3. (Optional) Wipe state
-sudo rm -rf /var/lib/pqc-openclaw /var/backups/pqc-openclaw /opt/pqc-openclaw
-
-# 4. (Optional) remove an OS keyring entry only if you explicitly created one
-sudo -u pqc-openclaw secret-tool clear service pqc-openclaw username wrap-key-current
+# On a default Linux systemd install, stop new backups first.
+sudo systemctl disable --now pqc-openclaw-backup.timer
+sudo systemctl show pqc-openclaw-backup.service -p ActiveState -p SubState
 ```
 
-Step 4 is **non-reversible**: if you have not extracted the
-key, your state db can no longer be decrypted. Keep at
-least one backup before uninstalling.
+Let any running backup finish before continuing. If you skipped the backup
+units, omit their commands. Stop any external schedules you configured.
+
+```sh
+sudo systemctl disable --now pqc-openclaw.service
+sudo rm /etc/systemd/system/pqc-openclaw-backup.timer /etc/systemd/system/pqc-openclaw-backup.service
+sudo rm /etc/systemd/system/pqc-openclaw.service
+sudo systemctl daemon-reload
+sudo rm /usr/local/bin/healthcheck-pqc.sh /usr/local/bin/backup-pqc.sh \
+  /usr/local/bin/pqc-textfile-collector.sh
+```
+
+These commands leave the installation directory, configuration, keys, state,
+and backups in place. Protect the retained gateway token. Before removing
+any state or key, verify an isolated restore with the original wrap key.
+Keep that key separately for as long as any backup depends on it.
 
 ### 6.5 "Can I run multiple instances on the same host?"
 

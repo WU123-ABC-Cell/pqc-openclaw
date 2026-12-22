@@ -1,13 +1,20 @@
+---
+title: "PQC submission evidence checklist"
+summary: "Match PQC claims to a tested commit and distinguish historical measurements from hosted checks."
+read_when:
+  - Reviewing the scope and provenance of PQC verification results
+---
+
 # Paper submission evidence checklist
 
-> **Current snapshot (2026-09-07)**: master `d3b940a21e`. The three PQC
-> workflow files are restored and self-contained. Hosted GitHub Actions is not
-> green: runs in the private repository fail before runner allocation, with no
-> job steps or logs.
+Record the exact commit, execution environment, and run link for each claim.
+See §3 for hosted evidence on the review branch.
 
-## 1. Current local verification
+## 1. Historical local verification
 
-The latest local gate completed:
+On 2026-09-07, the local checks for `master` commit `d3b940a21e` completed
+while hosted runs stopped before runner allocation. That local baseline covered
+the following checks.
 
 - `pnpm tsgo:core`;
 - 277 focused Vitest tests across the PQC unit and infrastructure suites;
@@ -40,19 +47,17 @@ against threshold 4.5. This means the recorded experiment did not observe a
 statistically significant difference above its chosen threshold; it does not
 prove constant-time behavior or absence of side channels.
 
-## 3. Workflow status
+## 3. Hosted verification by commit
 
-| Workflow               | Repository gate                                                      |
-| ---------------------- | -------------------------------------------------------------------- |
-| `pqc-ci.yml`           | core typecheck plus nine focused test files                          |
-| `pqc-side-channel.yml` | native addon build/roundtrip plus timing-evidence integrity          |
-| `pqc-deploy-e2e.yml`   | static checks, five deploy harnesses, complete sandbox install/build |
+The following GitHub Actions runs passed on review commit
+`053059139345eaea9b2bad4f5a7f29fb7240c6d9`.
 
-All three use read-only `contents` permissions, pinned action SHAs, and no
-`continue-on-error` gates. The remaining hosted-run blocker is external to
-workflow steps: the private repository currently receives no runner assignment.
-Investigate Actions permissions, quota, billing, and organization policy before
-claiming CI success.
+| Run                                                                                                   | Evidence and limits                                                                                                                                                                        |
+| ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [CI #231](https://github.com/WU123-ABC-Cell/pqc-openclaw/actions/runs/50984370496)                    | 131 jobs succeeded and six were skipped. Native Windows, macOS, iOS, and Android acceptance remains separate.                                                                              |
+| [PQC CI #215](https://github.com/WU123-ABC-Cell/pqc-openclaw/actions/runs/50990365649)                | 462 focused tests passed. The Swift-created version-zero database adoption test was skipped. Two Nostr gateway lifecycle tests and four Linux installed-package deletion scenarios passed. |
+| [PQC deploy validation #194](https://github.com/WU123-ABC-Cell/pqc-openclaw/actions/runs/50990373905) | Five deployment harnesses, an isolated install and build, and gateway token checks. Live systemd and Docker require separate validation.                                                   |
+| [PQC side-channel #190](https://github.com/WU123-ABC-Cell/pqc-openclaw/actions/runs/50990383869)      | Linux native secure mapping and integrity checks on 14 historical reports. The run collected no new timing measurements.                                                                   |
 
 ## 4. Claims that are safe to make
 
@@ -67,7 +72,8 @@ claiming CI success.
 
 ## 5. Claims that are not safe to make
 
-- "CI is green" while hosted jobs have no runner assignment.
+- "All platforms passed" based on a successful workflow with skipped jobs.
+- "The release passed CI" based on runs from a different commit.
 - "No timing leak" or "verified constant-time" based only on thresholded,
   environment-specific historical measurements.
 - "A plain in-place `mlock` event prevents core dumps." Only the Linux
@@ -81,13 +87,12 @@ claiming CI success.
 
 ## 6. Audit-grade backlog
 
-- independent third-party cryptographic review;
-- fresh reproducible timing measurements for the current checkout;
-- per-operation cache tests and active PRIME+PROBE / FLUSH+RELOAD work;
-- hardware counters, EM/power analysis, and fault injection;
-- addon-owned page-aligned secure allocation with core-dump exclusion;
-- Linux arm64, macOS, and Windows secure-memory backend/build validation; and
-- successful hosted workflow runs on assigned runners.
+- independent third-party cryptographic review
+- fresh reproducible timing measurements for the current checkout
+- per-operation cache tests and active PRIME+PROBE / FLUSH+RELOAD work
+- hardware counters, EM/power analysis, and fault injection
+- secure-memory backend and build validation on Linux arm64, macOS, and Windows for the release candidate
+- hosted verification of the exact submission commit, with skips and environment limits recorded
 
 ## 7. Historical note
 
@@ -95,4 +100,4 @@ Earlier snapshots used totals such as `301/301`, `220`, or `206` and referenced
 an external `pqc-fork-scripts/` directory. Those values describe dated local
 campaigns and must not be presented as the current aggregate gate. Current
 repository-owned evidence lives under `docs/security/ct-reports/`,
-`scripts/pqc-e2e/`, and the three checked-in workflows.
+`scripts/pqc-e2e/`, and the workflows linked in §3.

@@ -1,11 +1,22 @@
 # PQC fork: scope, deployment, and limitations
 
-This private fork adds post-quantum identity and key-exchange paths, hardened
+This public fork adds post-quantum identity and key-exchange paths, hardened
 wrap-key handling, repository-owned deployment tooling, and retained
 side-channel evidence to OpenClaw. It is maintained independently from
 `openclaw/openclaw`.
 
-## Current snapshot
+## Review evidence
+
+Four hosted workflows passed on review commit
+`053059139345eaea9b2bad4f5a7f29fb7240c6d9`. These results apply to that
+commit only. Production approval remains open.
+
+- [CI #231](https://github.com/WU123-ABC-Cell/pqc-openclaw/actions/runs/50984370496) completed with 131 successful jobs and six skipped jobs. Native Windows, macOS, iOS, and Android acceptance remains separate.
+- [PQC CI #215](https://github.com/WU123-ABC-Cell/pqc-openclaw/actions/runs/50990365649) passed 462 focused tests with one skip. Two Nostr gateway lifecycle tests and four Linux installed-package deletion scenarios also passed.
+- [PQC deploy validation #194](https://github.com/WU123-ABC-Cell/pqc-openclaw/actions/runs/50990373905) covered five deployment harnesses, an isolated installation, and gateway token checks. Live systemd activation and Docker deployment need separate evidence.
+- [PQC side-channel #190](https://github.com/WU123-ABC-Cell/pqc-openclaw/actions/runs/50990383869) verified the Linux secure mapping and the integrity of 14 historical reports. It collected no new timing measurements.
+
+### Historical local baseline
 
 The 2026-09-10 baseline passed locally on Linux x64 / Node 24.16.0:
 
@@ -16,11 +27,6 @@ The 2026-09-10 baseline passed locally on Linux x64 / Node 24.16.0:
 - five deploy harnesses under `scripts/pqc-e2e/`;
 - a complete isolated installer/build/artifact check; and
 - integrity validation of all 14 checked-in cache-timing reports.
-
-Three self-contained workflows are checked in under `.github/workflows/`.
-Hosted GitHub Actions is not currently green: the private repository's runs
-fail before runner allocation, with no job steps or logs. Local verification is
-not a substitute for a successful hosted run.
 
 ## What the fork implements
 
@@ -40,10 +46,14 @@ whole-repository call-path audit.
 
 ## Wrap-key provisioning
 
-The production installer creates a 32-byte base64url key at
-`$STATE_DIR/wrap-key.b64`, sets mode 0600, and points the generated systemd unit
-at it through `OPENCLAW_WRAP_KEY_FILE`. It also creates
-`/etc/pqc-openclaw/openclaw.env` containing the gateway token (root-owned, mode 0600).
+On a fresh Linux installation, the installer writes a 32-byte base64url key
+to `$STATE_DIR/wrap-key.b64` (mode 0600). The gateway unit uses
+`OPENCLAW_WRAP_KEY_FILE` to locate it. The gateway token lives separately in
+`/etc/pqc-openclaw/openclaw.env` (root-owned, mode 0600).
+
+A reinstall keeps the existing key. If the key is missing and the installer
+finds encrypted identities or cannot inspect existing state, it stops key
+provisioning. Restore the original key before retrying.
 
 The installer does not populate an OS keyring. `OsKeyring` and
 `CompositeKeyring` exist in the runtime, but migration to a platform keyring is
@@ -71,40 +81,56 @@ pnpm build:native
 node scripts/run-vitest.mjs run src/security/mlock-helper.test.ts
 ```
 
-`mlock(2)` protects against swap only. It does not exclude pages from core
-dumps. Core-dump protection needs addon-owned, page-aligned secure allocation;
-applying `MADV_DONTDUMP` to ordinary Node Buffers could affect unrelated slab
-contents. See `docs/security/MLOCK.md`.
+`mlock(2)` protects against swap. The Linux `native-secure-mapping` backend
+also applies `MADV_DONTDUMP` to its own pages. Ordinary in-place locks lack
+that protection. See `docs/security/MLOCK.md`.
 
-## Production install
+## Linux evaluation install
 
-Run from a Git checkout. The install root must be outside that checkout because
-the installer copies the exact committed tree with `git archive HEAD`:
+Use test credentials. On a Linux host with active systemd and `systemctl`,
+the installer enables and starts the daily backup timer by default. Pass
+`--skip-backup-timer` to omit both backup units on this installation.
+The gateway needs a separate start.
+
+The installer copies `git archive HEAD`. Keep the install root outside the
+checkout. Compare the printed commit with the revision you intend to evaluate.
+The earlier CI links cover only their recorded revision.
 
 ```bash
-git clone https://github.com/WU123-ABC-Cell/pqc-openclaw.git /srv/pqc-openclaw-source
-cd /srv/pqc-openclaw-source
+git clone --branch review/linux-x64-install-recovery-20261221 \
+  https://github.com/WU123-ABC-Cell/pqc-openclaw.git pqc-openclaw-source
+cd pqc-openclaw-source
+git rev-parse HEAD
+```
+
+After verifying the revision, install and review the summary before starting
+the gateway on a systemd host.
+
+```bash
 sudo bash scripts/install-pqc.sh \
   --install-root /opt/pqc-openclaw \
   --state-dir /var/lib/pqc-openclaw \
   --service-user pqc-openclaw \
   --node-version 24.16.0
-
-sudo systemctl daemon-reload
-sudo systemctl enable --now pqc-openclaw
-/usr/local/bin/healthcheck-pqc.sh --skip-keyring
 ```
 
-The installer:
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now pqc-openclaw
+systemctl list-timers pqc-openclaw-backup.timer
+curl -fsS --retry 20 --retry-delay 1 --retry-connrefused --max-time 5 http://127.0.0.1:18789/healthz &&
+  sudo /usr/local/bin/healthcheck-pqc.sh --skip-keyring
+```
 
-- enforces the requested Node version and the exact `packageManager` pnpm pin;
-- installs the complete committed workspace and builds `dist/`;
-- writes the file-backed wrap key and gateway-token environment file;
-- installs the healthcheck, backup, and textfile-collector wrappers; and
-- renders Linux gateway and daily-backup systemd units.
+The installer checks Node and the repository pnpm pin, builds the workspace
+and Linux addon, and installs healthcheck, backup, and Prometheus wrappers.
+Schedule the Prometheus collector separately.
 
-It does not start or enable those units, populate an OS keyring, or install a
-macOS launchd service.
+The backup timer targets 03:00 host time with up to 15 minutes of random
+delay and catches up after downtime. Without active systemd or `systemctl`,
+the installer writes the units and warns that activation was skipped.
+`--skip-systemd` skips all unit generation and initial gateway configuration.
+Neither skip option disables a timer that is already active.
 
 For isolated Linux validation, `--sandbox-root PATH` requires an existing,
 empty, non-symlink directory owned by the caller with mode 0700. Sandbox mode
@@ -131,8 +157,6 @@ of constant-time behavior.
 
 ## Explicit limitations
 
-- The repository is private and independently maintained.
-- Hosted CI has not completed while the private-repository runner is unassigned.
 - The project has no independent third-party cryptographic audit.
 - It is not FIPS 140-3 certified, and JavaScript PQC operations are not provided
   by an OpenSSL FIPS module.
@@ -140,14 +164,12 @@ of constant-time behavior.
   every current commit.
 - Per-operation cache testing, active PRIME+PROBE/FLUSH+RELOAD, hardware
   counters, EM/power analysis, and fault injection remain untested.
-- `mlock` does not provide core-dump exclusion.
-- Secure-memory backend/build validation for Linux arm64, macOS, and Windows is
-  backlog.
-- The installer is Linux-systemd-oriented; macOS service management is manual.
-- Backup and Prometheus schedules are operator-managed.
-- Current backup database-schema verification recognizes the legacy `state.db`
-  layout; separately run SQLite integrity checks for
-  `$STATE_DIR/state/openclaw.sqlite` before relying on a restore point.
+- Confirm secure-memory behavior on Linux arm64, macOS, and Windows for the
+  exact release candidate. The Linux x64 result covers only its own backend.
+- macOS service management is manual.
+- `backup-pqc.sh --verify` checks the extracted `state/openclaw.sqlite` or
+  legacy `state.db` with SQLite's `PRAGMA integrity_check`. Verify recovery
+  separately by restoring a backup with its original key in isolation.
 
 ## Documentation map
 
