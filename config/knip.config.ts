@@ -17,6 +17,9 @@ const repositoryScriptEntries = [
   ".github/actions/register-bind-mount-cleanup/post.cjs!",
   "apps/android/scripts/build-release-artifacts.ts!",
   "scripts/build-discord-activity-sdk.mjs!",
+  // scripts/build-all.mjs executes these Linux x64 pilot steps by path.
+  "scripts/build-pilot-recovery.mjs!",
+  "scripts/copy-pilot-assets.mjs!",
   "scripts/check-live-cache.ts!",
   "scripts/check-package-dist-imports.mjs!",
   "scripts/dev/ios-node-e2e.ts!",
@@ -104,6 +107,8 @@ const rootEntries = [
   "config/knip.all-exports.config.ts!",
   "config/knip.scripts-exports.config.ts!",
   "openclaw.mjs!",
+  // scripts/build-pilot-recovery.mjs bundles this private entry by path with esbuild.
+  "recover-entry.mjs!",
   "src/index.ts!",
   "src/entry.ts!",
   // Built as the official image's Docker HEALTHCHECK entrypoint.
