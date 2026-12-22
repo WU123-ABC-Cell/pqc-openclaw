@@ -1,4 +1,5 @@
 // Test helper for simulating symlink rebind races around filesystem reads.
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { vi } from "vitest";
@@ -50,5 +51,43 @@ export async function withRealpathSymlinkRebindRace<T>(params: {
     return await params.run();
   } finally {
     realpathSpy.mockRestore();
+  }
+}
+
+/** Exercise fs-safe's synchronous Node resolver without changing async realpath fixtures. */
+export async function withNativeRealpathSymlinkRebind(params: {
+  symlinkPath: string;
+  symlinkTarget: string;
+  afterResolvingChild?: string;
+  run: () => Promise<void>;
+}): Promise<void> {
+  const { symlinkPath, symlinkTarget, afterResolvingChild } = params;
+  const native = fsSync.realpathSync.native;
+  // The temp root itself may be aliased (e.g. /var on macOS).
+  const alias = path.join(native(path.dirname(symlinkPath)), path.basename(symlinkPath));
+  const triggers = new Set(
+    [alias, symlinkPath].map((dir) =>
+      afterResolvingChild ? path.join(dir, afterResolvingChild) : dir,
+    ),
+  );
+  let flipped = false;
+  const spy = vi.spyOn(fsSync.realpathSync, "native").mockImplementation((...args) => {
+    if (flipped || !triggers.has(String(args[0]))) {
+      return native(...args);
+    }
+    const prior = afterResolvingChild ? native(...args) : undefined;
+    fsSync.readlinkSync(symlinkPath); // Only replace a test symlink.
+    fsSync.unlinkSync(symlinkPath);
+    fsSync.symlinkSync(symlinkTarget, symlinkPath);
+    flipped = true;
+    return prior ?? native(...args);
+  });
+  try {
+    await params.run();
+  } finally {
+    spy.mockRestore();
+  }
+  if (!flipped || (await fs.readlink(symlinkPath)) !== symlinkTarget) {
+    throw new Error("Expected the test directory alias to be rebound during path resolution");
   }
 }

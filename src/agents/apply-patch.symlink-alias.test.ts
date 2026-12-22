@@ -19,7 +19,7 @@ async function withTempDir<T>(fn: (dir: string) => Promise<T>) {
 
 describe("applyPatch through directory aliases", () => {
   it.runIf(process.platform !== "win32")(
-    "updates files through contained directory aliases",
+    "updates and removes files through contained directory aliases",
     async () => {
       await withTempDir(async (dir) => {
         const realDir = path.join(dir, "real");
@@ -38,6 +38,15 @@ describe("applyPatch through directory aliases", () => {
         await expect(fs.readFile(path.join(realDir, "note.txt"), "utf8")).resolves.toBe(
           "updated\n",
         );
+        const removed = await applyPatch(
+          "*** Begin Patch\n*** Delete File: alias/note.txt\n*** End Patch",
+          { cwd: dir },
+        );
+        expect(removed.summary.deleted).toEqual(["alias/note.txt"]);
+        await expect(fs.lstat(path.join(realDir, "note.txt"))).rejects.toMatchObject({
+          code: "ENOENT",
+        });
+        expect(await fs.readlink(path.join(dir, "alias"))).toBe(realDir);
       });
     },
   );

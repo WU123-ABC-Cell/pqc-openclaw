@@ -9,6 +9,7 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
   createRebindableDirectoryAlias,
+  withNativeRealpathSymlinkRebind,
   withRealpathSymlinkRebindRace,
 } from "../test-utils/symlink-rebind-race.js";
 import { createApplyPatchTool } from "./apply-patch.js";
@@ -1027,37 +1028,33 @@ describe("applyPatch", () => {
     async () => {
       await withTempDir(async (dir) => {
         const inside = path.join(dir, "inside");
-        const outside = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-patch-outside-"));
-        const slot = path.join(dir, "slot");
-        await fs.mkdir(inside, { recursive: true });
-        await fs.writeFile(path.join(inside, "target.txt"), "inside\n", "utf8");
-        const outsideTarget = path.join(outside, "target.txt");
-        await fs.writeFile(outsideTarget, "outside\n", "utf8");
-        await createRebindableDirectoryAlias({
-          aliasPath: slot,
-          targetPath: inside,
-        });
+        await withTempDir(async (outside) => {
+          const slot = path.join(dir, "slot");
+          await fs.mkdir(inside, { recursive: true });
+          const insideTarget = path.join(inside, "target.txt");
+          await fs.writeFile(insideTarget, "inside\n", "utf8");
+          const outsideTarget = path.join(outside, "target.txt");
+          await fs.writeFile(outsideTarget, "outside\n", "utf8");
+          await createRebindableDirectoryAlias({ aliasPath: slot, targetPath: inside });
 
-        const patch = `*** Begin Patch
+          const patch = `*** Begin Patch
 *** Delete File: slot/target.txt
 *** End Patch`;
 
-        try {
-          await withRealpathSymlinkRebindRace({
-            shouldFlip: (realpathInput) => realpathInput.endsWith(path.join("slot")),
+          await withNativeRealpathSymlinkRebind({
             symlinkPath: slot,
             symlinkTarget: outside,
-            timing: "before-realpath",
+            // Queue key resolution follows sandbox validation and precedes the actual removal.
+            afterResolvingChild: "target.txt",
             run: async () => {
-              await expect(applyPatch(patch, { cwd: dir })).rejects.toThrow(
-                /symlink escapes sandbox root|under root|not found/i,
-              );
+              await expect
+                .soft(applyPatch(patch, { cwd: dir }))
+                .rejects.toThrow(/path escapes sandbox root/i);
             },
           });
+          await expect.soft(fs.readFile(insideTarget, "utf8")).resolves.toBe("inside\n");
           await expect(fs.readFile(outsideTarget, "utf8")).resolves.toBe("outside\n");
-        } finally {
-          await fs.rm(outside, { recursive: true, force: true });
-        }
+        });
       });
     },
   );

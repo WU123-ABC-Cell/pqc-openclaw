@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { withEnv, withEnvAsync } from "../test-utils/env.js";
 import {
   createRebindableDirectoryAlias,
+  withNativeRealpathSymlinkRebind,
   withRealpathSymlinkRebindRace,
 } from "../test-utils/symlink-rebind-race.js";
 import { createTrackedTempDirs } from "../test-utils/tracked-temp-dirs.js";
@@ -579,26 +580,29 @@ describe("fs-safe", () => {
     await expect(fs.readFile(outsideTarget, "utf8")).resolves.toBe("X".repeat(4096));
   });
 
-  it.runIf(process.platform !== "win32")(
-    "does not unlink out-of-root file when symlink retarget races remove",
-    async () => {
+  it.runIf(process.platform !== "win32").each([false, true])(
+    "does not unlink out-of-root file when symlink retarget races remove (force: %s)",
+    async (force) => {
       const { root, outside, slot, outsideTarget } = await setupSymlinkWriteRaceFixture({
         seedInsideTarget: true,
       });
 
-      await withRealpathSymlinkRebindRace({
-        shouldFlip: (realpathInput) => realpathInput.endsWith(path.join("slot")),
+      await withNativeRealpathSymlinkRebind({
         symlinkPath: slot,
         symlinkTarget: outside,
-        timing: "before-realpath",
         run: async () => {
-          await expectRejectCode(
-            (await openRoot(root)).remove(path.join("slot", "target.txt")),
-            /path-alias|not-found/,
-          );
+          const scopedRoot = await openRoot(root);
+          await expect
+            .soft(scopedRoot.remove(path.join("slot", "target.txt"), force ? { force } : undefined))
+            .rejects.toMatchObject({
+              code: "path-alias",
+            });
         },
       });
 
+      await expect
+        .soft(fs.readFile(path.join(root, "inside", "target.txt"), "utf8"))
+        .resolves.toBe("inside");
       await expect(fs.readFile(outsideTarget, "utf8")).resolves.toBe("X".repeat(4096));
     },
   );
@@ -616,20 +620,23 @@ describe("fs-safe", () => {
         targetPath: inside,
       });
 
-      await withRealpathSymlinkRebindRace({
-        shouldFlip: (realpathInput) => realpathInput.endsWith(path.join("slot")),
+      await withNativeRealpathSymlinkRebind({
         symlinkPath: slot,
         symlinkTarget: outside,
-        timing: "before-realpath",
         run: async () => {
-          await expectRejectCode(
-            (await openRoot(root)).mkdir(path.join("slot", "nested", "deep")),
-            "path-alias",
-          );
+          const scopedRoot = await openRoot(root);
+          await expect
+            .soft(scopedRoot.mkdir(path.join("slot", "nested", "deep")))
+            .rejects.toMatchObject({
+              code: "path-alias",
+            });
         },
       });
 
-      await expectRejectCode(fs.stat(path.join(outside, "nested")), "ENOENT");
+      await expect
+        .soft(fs.lstat(path.join(inside, "nested")))
+        .rejects.toMatchObject({ code: "ENOENT" });
+      await expectRejectCode(fs.lstat(path.join(outside, "nested")), "ENOENT");
     },
   );
 
