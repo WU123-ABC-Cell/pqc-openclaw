@@ -1,0 +1,81 @@
+name: PQC macOS native identity (5ce1e1be7c)
+on:
+  push:
+    branches: [review/macos-native-5ce1e1be7c]
+
+permissions:
+  contents: read
+
+env:
+  PRODUCT_SHA: 5ce1e1be7ccc8ec8c25896798d04f7a4eec5128e
+
+jobs:
+  identity:
+    runs-on: macos-26
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          ref: ${{ env.PRODUCT_SHA }}
+          persist-credentials: false
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          ref: ${{ github.sha }}
+          path: validation
+          sparse-checkout: .github/scripts/macos-native
+          persist-credentials: false
+      - name: Verify pinned source and toolchain
+        id: preflight
+        run: |
+          set -euo pipefail
+          echo "PRODUCT_SHA=$(git rev-parse HEAD)"
+          echo "HARNESS_SHA=$(git -C validation rev-parse HEAD)"
+          test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
+          test "$(git -C validation rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          echo "MACOS_VERSION=$(sw_vers -productVersion)"
+          echo "MACOS_ARCH=$(uname -m)"
+          test "$(sw_vers -productVersion | cut -d. -f1)" = 26
+          xcodebuild -version
+          swift --version
+      - name: Run three pinned OpenClawKit identity suites
+        run: |
+          set -euo pipefail
+          umask 077
+          log="$RUNNER_TEMP/native-suites.log"
+          result=0
+          swift test --package-path apps/shared/OpenClawKit --no-parallel \
+            --filter 'DeviceIdentityStoreTests|DeviceIdentityCoordinatorTests|DeviceAuthPayloadTests' \
+            > "$log" 2>&1 || result=$?
+          # Keep potentially sensitive assertion values out of public logs.
+          grep -E 'Build complete!|Suite .* (passed|failed)|Test run with [0-9]+ tests?|Test .* failed after|error: ' "$log" | cut -c1-240 | head -60 || true
+          test "$result" = 0
+          grep -Eq 'Test run with 44 tests( in 3 suites)? passed' "$log"
+          if grep -Eq 'Test .* skipped|Suite .* skipped' "$log"; then exit 1; fi
+          echo "SWIFT_IDENTITY_SUITES_44=PASS"
+      - name: Build separate persistence probe against the pinned library
+        id: probe
+        if: ${{ !cancelled() && steps.preflight.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          fixture=validation/.github/scripts/macos-native
+          swift build --package-path "$fixture" --product IdentityProof
+          echo "exe=$(swift build --package-path "$fixture" --show-bin-path)/IdentityProof" >> "$GITHUB_OUTPUT"
+      - name: Install pinned Node and product dependencies
+        id: node
+        if: ${{ !cancelled() && steps.probe.outcome == 'success' }}
+        uses: ./.github/actions/setup-node-env
+        with:
+          node-version: "24.16.0"
+          install-bun: "false"
+      - name: Reopen SQLite in a second Swift process and verify both signatures with Node
+        if: ${{ !cancelled() && steps.node.outcome == 'success' }}
+        env:
+          PROBE: ${{ steps.probe.outputs.exe }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
+          git diff --exit-code --quiet -- apps/shared/OpenClawKit/Sources src/infra src/gateway packages/gateway-client/src
+          node -v
+          node --import tsx validation/.github/scripts/macos-native/verify.mjs "$PROBE"
