@@ -38,21 +38,24 @@ jobs:
           test "$(sw_vers -productVersion | cut -d. -f1)" = 26
           xcodebuild -version
           swift --version
-      - name: Run three pinned OpenClawKit identity suites
+      - name: Copy only pinned identity test sources and their state fixture
+        id: fixture
         run: |
           set -euo pipefail
-          umask 077
-          log="$RUNNER_TEMP/native-suites.log"
-          result=0
-          swift test --package-path apps/shared/OpenClawKit --no-parallel \
-            --filter 'DeviceIdentityStoreTests|DeviceIdentityCoordinatorTests|DeviceAuthPayloadTests' \
-            > "$log" 2>&1 || result=$?
-          # Keep potentially sensitive assertion values out of public logs.
-          grep -E 'Build complete!|Suite .* (passed|failed)|Test run with [0-9]+ tests?|Test .* failed after|error: ' "$log" | cut -c1-240 | head -60 || true
-          test "$result" = 0
-          grep -Eq 'Test run with 44 tests( in 3 suites)? passed' "$log"
-          if grep -Eq 'Test .* skipped|Suite .* skipped' "$log"; then exit 1; fi
-          echo "SWIFT_IDENTITY_SUITES_44=PASS"
+          dest=validation/.github/scripts/macos-native/Tests
+          mkdir "$dest"
+          for test in DeviceIdentityStoreTests DeviceIdentityCoordinatorTests DeviceAuthPayloadTests StateDirectoryIsolationTrait; do
+            file="apps/shared/OpenClawKit/Tests/OpenClawKitTests/$test.swift"
+            git show "$PRODUCT_SHA:$file" > "$dest/$test.swift"
+            cmp "$file" "$dest/$test.swift"
+          done
+          echo "EXACT_TEST_SOURCE_COPIES=PASS"
+      - name: Run unchanged Swift identity suites
+        id: original
+        run: bash validation/.github/scripts/macos-native/check.sh original
+      - name: Diagnose nested throwing assertion in test copy only
+        if: ${{ !cancelled() && steps.original.outcome == 'failure' && steps.fixture.outcome == 'success' }}
+        run: bash validation/.github/scripts/macos-native/check.sh diagnostic
       - name: Build separate persistence probe against the pinned library
         id: probe
         if: ${{ !cancelled() && steps.preflight.outcome == 'success' }}
