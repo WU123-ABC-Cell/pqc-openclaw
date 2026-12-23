@@ -258,6 +258,24 @@ async function expectCreationRefused(childEnv, reason) {
   }
 }
 
+// Resolve the actual export in this pinned installed bundle; fail if it is absent or ambiguous.
+async function installedWrappingResolver() {
+  const dist = path.join(product, "dist");
+  const matches = [];
+  for (const name of fs.readdirSync(dist).filter((file) => /^device-identity-.*\.js$/.test(file))) {
+    const entry = path.join(dist, name);
+    const source = fs.readFileSync(entry, "utf8");
+    if (!source.includes("function resolveDeviceIdentityWrappingOptions(")) continue;
+    const mod = await import(pathToFileURL(entry));
+    for (const fn of Object.values(mod)) {
+      if (typeof fn === "function" && fn.name === "resolveDeviceIdentityWrappingOptions")
+        matches.push(fn);
+    }
+  }
+  assert.equal(matches.length, 1);
+  return matches[0];
+}
+
 async function checkJunctions() {
   const alias = path.join(scratch, "key-root-alias");
   junction(alias, state);
@@ -300,7 +318,28 @@ async function checkJunctions() {
   assert.equal(fs.lstatSync(dbLink).isSymbolicLink(), true);
   assert.throws(() => fs.realpathSync.native(dbLink), { code: "ENOENT" });
   const parkedDigest = digest(path.join(parked, dbName));
-  await expectCreationRefused(childEnv, /existing state could not be inspected/);
+  // Config initialization fails before the CLI can reach identity creation. Require the
+  // fatal reason for this exact path, not just a health warning or any ENOENT.
+  const fatal = "[openclaw] Reason: ENOENT: no such file or directory, mkdir '" + dbLink + "'";
+  await expectCreationRefused(childEnv, new RegExp("^" + RegExp.escape(fatal) + "$", "m"));
+  assert.equal(fs.lstatSync(key, { throwIfNoEntry: false }), undefined);
+  assert.equal(fs.lstatSync(target, { throwIfNoEntry: false }), undefined);
+  console.log("DANGLING_DB_JUNCTION_CLI_REJECTED_EXACT_PATH=PASS");
+
+  // Exercise the key-creation guard independently of the earlier config refusal.
+  const resolveWrapping = await installedWrappingResolver();
+  const options = { env: childEnv, path: path.join(dbLink, dbName) };
+  assert.throws(
+    () => resolveWrapping(options, true),
+    (error) => {
+      assert.match(error.message, /existing state could not be inspected/);
+      assert.equal(
+        error.cause?.message,
+        "state database path contains an unresolved symbolic link",
+      );
+      return true;
+    },
+  );
   for (const absent of [key, target]) {
     assert.equal(fs.lstatSync(absent, { throwIfNoEntry: false }), undefined);
   }
@@ -310,6 +349,8 @@ async function checkJunctions() {
   console.log("DANGLING_DB_JUNCTION_NO_KEY_OR_DATABASE_CREATED=PASS");
 
   fs.renameSync(parked, target);
+  assert.throws(() => resolveWrapping(options, true), /encrypted identities already exist/);
+  assert.equal(fs.lstatSync(key, { throwIfNoEntry: false }), undefined);
   fs.renameSync(held, key);
   assert.deepEqual(validateIdentity(await readIdentityInNewCli(undefined, childEnv)), expected);
   assert.equal(digest(key), before);
