@@ -11,6 +11,8 @@ case "$1" in
   diagnostic)
     label=DIAGNOSTIC
     grep -Fq 'macro expansion #require' "$RUNNER_TEMP/ORIGINAL.log"
+    grep -Fq 'macro expansion #expect' "$RUNNER_TEMP/ORIGINAL.log"
+    cmp "$(dirname "$source_file")/DeviceIdentityCoordinatorTests.swift" "$fixture/Tests/DeviceIdentityCoordinatorTests.swift"
     python3 - "$test_file" <<'PY'
 import sys
 from pathlib import Path
@@ -24,8 +26,17 @@ text = path.read_text()
 if text.count(before) != 1:
     raise SystemExit("Unexpected test source")
 path.write_text(text.replace(before, after))
+
+coordinator = path.with_name("DeviceIdentityCoordinatorTests.swift")
+lines = coordinator.read_text().splitlines(keepends=True)
+if lines[31].strip() != "#expect(try Self.probeCoordinator(coordinatorURL) == SQLITE_BUSY)":
+    raise SystemExit("Unexpected coordinator assertion")
+lines[31] = """                let probeResult = try Self.probeCoordinator(coordinatorURL)
+                #expect(probeResult == SQLITE_BUSY)
+"""
+coordinator.write_text("".join(lines))
 PY
-    echo "DIAGNOSTIC_ONLY=DeviceIdentityStoreTests.swift:476-478"
+    echo "DIAGNOSTIC_ONLY=DeviceIdentityStoreTests.swift:476-478,DeviceIdentityCoordinatorTests.swift:32"
     ;;
   *) exit 2 ;;
 esac
