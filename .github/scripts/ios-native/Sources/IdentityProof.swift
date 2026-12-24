@@ -2,8 +2,8 @@ import Foundation
 import OpenClawKit
 import UIKit
 
-#if !targetEnvironment(simulator) || !os(iOS) || !arch(arm64)
-#error("The proof requires an ARM64 iOS simulator")
+#if !targetEnvironment(simulator) || !os(iOS)
+#error("The proof requires an iOS simulator")
 #endif
 
 @main

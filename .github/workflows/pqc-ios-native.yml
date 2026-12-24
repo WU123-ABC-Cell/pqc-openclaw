@@ -11,7 +11,7 @@ env:
 
 jobs:
   ios:
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 70
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
@@ -32,7 +32,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
           test "$(git -C validation rev-parse HEAD)" = "$GITHUB_SHA"
           test "$RUNNER_ENVIRONMENT" = github-hosted
-          test "$(uname -m)" = arm64
+          test "$(uname -m)" = x86_64
           echo "MACOS_ARCH=$(uname -m)"
           xcodebuild -version
           swift --version
@@ -80,9 +80,10 @@ jobs:
             -configuration Debug -destination "platform=iOS Simulator,id=$SIM_ID" \
             -derivedDataPath "$data" build
           app="$data/Build/Products/Debug-iphonesimulator/IdentityProof.app"
-          test "$(lipo -archs "$app/IdentityProof")" = arm64
+          echo "IOS_PROBE_ARCH=$(lipo -archs "$app/IdentityProof")"
+          test "$(lipo -archs "$app/IdentityProof")" = "$(uname -m)"
           test "$(plutil -extract DTPlatformName raw "$app/Info.plist")" = iphonesimulator
-          echo "IOS_PROBE_BUILD_ARM64=PASS"
+          echo "IOS_NATIVE_SIMULATOR_BUILD=PASS"
           trap 'xcrun simctl shutdown "$SIM_ID" || true' EXIT
           xcrun simctl bootstatus "$SIM_ID" -b
           git diff --exit-code --quiet -- apps/shared/OpenClawKit/Sources src/infra src/gateway packages/gateway-client/src

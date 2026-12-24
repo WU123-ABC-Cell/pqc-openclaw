@@ -14,7 +14,8 @@ const { buildDeviceAuthPayload, buildDeviceAuthPayloadV3 } = await product(
   "src/gateway/device-auth.ts",
 );
 assert.equal(process.platform, "darwin");
-assert.equal(process.arch, "arm64");
+assert.equal(process.arch, process.env.RUNNER_ARCH === "X64" ? "x64" : "arm64");
+console.log("NODE_ARCH=" + process.arch);
 assert.equal(process.env.RUNNER_ENVIRONMENT, "github-hosted");
 const udid = process.env.SIM_ID;
 assert.match(udid, /^[A-Fa-f0-9-]{36}$/);
