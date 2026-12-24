@@ -11,7 +11,7 @@ env:
 
 jobs:
   identity:
-    runs-on: macos-26-intel
+    runs-on: macos-26
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
@@ -35,9 +35,14 @@ jobs:
           test "$RUNNER_ENVIRONMENT" = github-hosted
           echo "MACOS_VERSION=$(sw_vers -productVersion)"
           echo "MACOS_ARCH=$(uname -m)"
+          test "$(uname -m)" = arm64
+          test "$RUNNER_ARCH" = ARM64
           test "$(sw_vers -productVersion | cut -d. -f1)" = 26
           xcodebuild -version
           swift --version
+          target="$(swift -print-target-info | python3 -c 'import json, sys; print(json.load(sys.stdin)["target"]["triple"])')"
+          echo "SWIFT_TARGET=$target"
+          [[ "$target" == arm64-apple-macosx* ]]
       - name: Run three pinned OpenClawKit identity suites
         run: |
           set -euo pipefail
@@ -77,5 +82,9 @@ jobs:
           umask 077
           test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
           git diff --exit-code --quiet -- apps/shared/OpenClawKit/Tests apps/shared/OpenClawKit/Sources src/infra src/gateway packages/gateway-client/src
+          echo "PROBE_ARCH=$(lipo -archs "$PROBE")"
+          test "$(lipo -archs "$PROBE")" = arm64
           node -v
+          echo "NODE_ARCH=$(node -p process.arch)"
+          test "$(node -p process.arch)" = arm64
           node --import tsx validation/.github/scripts/macos-native/verify.mjs "$PROBE"
