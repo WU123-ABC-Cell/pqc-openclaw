@@ -29,7 +29,8 @@ struct DeviceIdentityCoordinatorTests {
             legacySources: [source],
             beforeLegacyClaim: { _ in
                 // An independent SQLite connection at Node's expected path must be blocked.
-                #expect(try Self.probeCoordinator(coordinatorURL) == SQLITE_BUSY)
+                let probeResult = try Self.probeCoordinator(coordinatorURL)
+                #expect(probeResult == SQLITE_BUSY)
             })
 
         #expect(try Self.probeCoordinator(coordinatorURL) == SQLITE_OK)

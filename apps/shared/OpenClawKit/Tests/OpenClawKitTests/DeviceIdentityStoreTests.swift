@@ -473,9 +473,8 @@ struct DeviceIdentityStoreTests {
         let signature = try #require(DeviceIdentityStore.signPayload("hello", identity: identity))
         let publicKey = try MLDSA65.PublicKey(
             rawRepresentation: #require(Data(base64Encoded: identity.publicKey)))
-        #expect(publicKey.isValidSignature(
-            #require(Self.base64UrlDecode(signature)),
-            for: Data("hello".utf8)))
+        let signatureData = try #require(Self.base64UrlDecode(signature))
+        #expect(publicKey.isValidSignature(signatureData, for: Data("hello".utf8)))
     }
 
     @Test
