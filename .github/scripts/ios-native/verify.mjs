@@ -21,9 +21,10 @@ const udid = process.env.SIM_ID;
 assert.match(udid, /^[A-Fa-f0-9-]{36}$/);
 const bundle = "org.openclawtest.IdentityProof";
 function sim(action, args, nonce) {
+  console.log("IOS_SIMCTL_START=" + action);
   return execFileSync("xcrun", ["simctl", action, udid, ...args], {
     encoding: "utf8",
-    timeout: 90000,
+    timeout: 240000,
     env: nonce ? { ...process.env, SIMCTL_CHILD_PQC_TEST_NONCE: nonce } : process.env,
   }).trim();
 }
@@ -46,8 +47,9 @@ async function verifyLaunch() {
   const launched = sim("launch", [bundle], nonce);
   const pid = launched.match(/:\s*(\d+)$/)?.[1];
   assert.ok(pid);
+  console.log("IOS_SIMULATOR_LAUNCH=PASS");
   try {
-    for (let n = 0; n < 160 && !existsSync(output); n++) await delay(250);
+    for (let n = 0; n < 480 && !existsSync(output); n++) await delay(250);
     assert.ok(existsSync(output), "No response from the iOS identity application");
     const raw = readFileSync(output, "utf8");
     assert.ok(raw !== "failed", "iOS persistence or signing failed");

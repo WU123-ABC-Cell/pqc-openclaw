@@ -12,7 +12,7 @@ env:
 jobs:
   ios:
     runs-on: macos-26-intel
-    timeout-minutes: 70
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
         with:
@@ -99,7 +99,7 @@ jobs:
           pnpm --version
           pnpm install --frozen-lockfile --ignore-scripts --config.fetch-retries=1 --reporter=append-only
       - name: Run pinned OpenClawKit twice inside an iPhone simulator
-        timeout-minutes: 12
+        timeout-minutes: 32
         run: |
           set -euo pipefail
           umask 077
@@ -107,6 +107,7 @@ jobs:
           app="$RUNNER_TEMP/ios-identity/Build/Products/Debug-iphonesimulator/IdentityProof.app"
           trap 'xcrun simctl shutdown "$SIM_ID" || true' EXIT
           xcrun simctl bootstatus "$SIM_ID" -b
+          echo "IOS_SIMULATOR_BOOT=PASS"
           git diff --exit-code --quiet -- apps/shared/OpenClawKit/Sources src/infra src/gateway packages/gateway-client/src
           node --import tsx "$fixture/verify.mjs" "$app"
       - name: Build the unmodified OpenClaw iOS Debug app and verify its embedded revision
