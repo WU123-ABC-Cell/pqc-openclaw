@@ -1,4 +1,4 @@
-name: PQC macOS native identity (5ce1e1be7c)
+name: PQC macOS native identity (304f792592)
 on:
   push:
     branches: [review/macos-native-5ce1e1be7c]
@@ -7,7 +7,7 @@ permissions:
   contents: read
 
 env:
-  PRODUCT_SHA: 5ce1e1be7ccc8ec8c25896798d04f7a4eec5128e
+  PRODUCT_SHA: 304f7925928a3a137ca383d31dc21e59470e80a3
 
 jobs:
   identity:
@@ -38,24 +38,21 @@ jobs:
           test "$(sw_vers -productVersion | cut -d. -f1)" = 26
           xcodebuild -version
           swift --version
-      - name: Copy only pinned identity test sources and their state fixture
-        id: fixture
+      - name: Run three pinned OpenClawKit identity suites
         run: |
           set -euo pipefail
-          dest=validation/.github/scripts/macos-native/Tests
-          mkdir "$dest"
-          for test in DeviceIdentityStoreTests DeviceIdentityCoordinatorTests DeviceAuthPayloadTests StateDirectoryIsolationTrait; do
-            file="apps/shared/OpenClawKit/Tests/OpenClawKitTests/$test.swift"
-            git show "$PRODUCT_SHA:$file" > "$dest/$test.swift"
-            cmp "$file" "$dest/$test.swift"
-          done
-          echo "EXACT_TEST_SOURCE_COPIES=PASS"
-      - name: Run unchanged Swift identity suites
-        id: original
-        run: bash validation/.github/scripts/macos-native/check.sh original
-      - name: Diagnose nested throwing assertion in test copy only
-        if: ${{ !cancelled() && steps.original.outcome == 'failure' && steps.fixture.outcome == 'success' }}
-        run: bash validation/.github/scripts/macos-native/check.sh diagnostic
+          umask 077
+          log="$RUNNER_TEMP/native-suites.log"
+          result=0
+          swift test --package-path apps/shared/OpenClawKit --no-parallel \
+            --filter 'DeviceIdentityStoreTests|DeviceIdentityCoordinatorTests|DeviceAuthPayloadTests' \
+            > "$log" 2>&1 || result=$?
+          # Keep potentially sensitive assertion values out of public logs.
+          grep -E 'Build complete!|Suite .* (passed|failed)|Test run with [0-9]+ tests?|Test .* failed after|error: ' "$log" | cut -c1-240 | head -60 || true
+          test "$result" = 0
+          grep -Eq 'Test run with 44 tests( in 3 suites)? passed' "$log"
+          if grep -Eq 'Test .* skipped|Suite .* skipped' "$log"; then exit 1; fi
+          echo "SWIFT_IDENTITY_SUITES_44=PASS"
       - name: Build separate persistence probe against the pinned library
         id: probe
         if: ${{ !cancelled() && steps.preflight.outcome == 'success' }}
@@ -79,6 +76,6 @@ jobs:
           set -euo pipefail
           umask 077
           test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
-          git diff --exit-code --quiet -- apps/shared/OpenClawKit/Sources src/infra src/gateway packages/gateway-client/src
+          git diff --exit-code --quiet -- apps/shared/OpenClawKit/Tests apps/shared/OpenClawKit/Sources src/infra src/gateway packages/gateway-client/src
           node -v
           node --import tsx validation/.github/scripts/macos-native/verify.mjs "$PROBE"
