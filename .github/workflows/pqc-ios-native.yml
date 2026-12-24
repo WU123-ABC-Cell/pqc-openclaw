@@ -12,7 +12,7 @@ env:
 jobs:
   ios:
     runs-on: macos-26-intel
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
         with:
@@ -132,3 +132,34 @@ jobs:
           test "$(plutil -extract DTPlatformName raw "$plist")" = iphonesimulator
           git diff --exit-code --quiet -- 'apps/ios/**/*.swift' apps/shared/OpenClawKit/Sources
           echo "IOS_OPENCLAW_DEBUG_BUILD=PASS"
+          echo "OPENCLAW_E2E_APP=$(dirname "$plist")" >> "$GITHUB_ENV"
+      - name: Launch the installed OpenClaw app and verify a signed node session on the real gateway
+        timeout-minutes: 32
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
+          test "$(git -C validation rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(plutil -extract OpenClawGitCommit raw "$OPENCLAW_E2E_APP/Info.plist")" = "$PRODUCT_SHA"
+          bundle="$(plutil -extract CFBundleIdentifier raw "$OPENCLAW_E2E_APP/Info.plist")"
+          test "$(plutil -extract CFBundleExecutable raw "$OPENCLAW_E2E_APP/Info.plist")" = OpenClaw
+          echo "IOS_E2E_APP_SHA=$PRODUCT_SHA"
+          echo "IOS_E2E_GATEWAY_SHA=$(git rev-parse HEAD)"
+          git diff --exit-code --quiet HEAD -- src packages 'apps/ios/**/*.swift' apps/shared/OpenClawKit/Sources
+          tmp="$(mktemp -d "$RUNNER_TEMP/ios-gateway.XXXXXXXX")"
+          tmp="$(cd "$tmp" && pwd -P)"
+          cleanup() {
+            xcrun simctl shutdown "$SIM_ID" || true
+            rm -rf -- "$tmp"
+          }
+          trap cleanup EXIT
+          xcrun simctl bootstatus "$SIM_ID" -b
+          mkdir "$tmp/state"
+          env -i PATH="$PATH" HOME="$HOME" TMPDIR="$TMPDIR" LANG=en_US.UTF-8 \
+            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" SIM_ID="$SIM_ID" PRODUCT_SHA="$PRODUCT_SHA" \
+            OPENCLAW_HOME="$tmp" OPENCLAW_STATE_DIR="$tmp/state" OPENCLAW_CONFIG_PATH="$tmp/state/openclaw.json" \
+            OPENCLAW_SKIP_BROWSER_CONTROL_SERVER=1 OPENCLAW_SKIP_CANVAS_HOST=1 OPENCLAW_SKIP_CHANNELS=1 \
+            OPENCLAW_SKIP_CRON=1 OPENCLAW_SKIP_GMAIL_WATCHER=1 OPENCLAW_SKIP_PROVIDERS=1 \
+            node --import tsx validation/.github/scripts/ios-native/app-handshake.mjs \
+            "$OPENCLAW_E2E_APP" "$bundle" 3>&1 >"$tmp/private.log" 2>&1
+          git diff --exit-code --quiet HEAD -- src packages 'apps/ios/**/*.swift' apps/shared/OpenClawKit/Sources
