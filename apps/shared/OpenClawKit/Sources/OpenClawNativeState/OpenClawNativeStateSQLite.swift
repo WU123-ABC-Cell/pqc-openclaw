@@ -85,8 +85,7 @@ public final class OpenClawNativeStateSQLite: @unchecked Sendable {
           private_key_pem TEXT NOT NULL,
           created_at_ms INTEGER NOT NULL,
           updated_at_ms INTEGER NOT NULL
-        ) STRICT;
-
+        ) STRICT;\n
         CREATE INDEX IF NOT EXISTS idx_device_identities_device
           ON device_identities(device_id, updated_at_ms DESC);
         """,
@@ -103,8 +102,8 @@ public final class OpenClawNativeStateSQLite: @unchecked Sendable {
             IndexColumn(name: "updated_at_ms", descending: true),
         ])
 
-    // Node adds these nullable columns to the shared versioned table. The
-    // native version-zero bootstrap still owns only the six legacy columns.
+    /// Node adds these nullable columns to the shared versioned table. The
+    /// native version-zero bootstrap still owns only the six legacy columns.
     private static let nodeDeviceIdentityColumns = [
         Column(name: "mldsa_public_key_pem", type: "TEXT", notNull: false, primaryKeyPosition: 0, hidden: 0),
         Column(name: "mldsa_private_key_pem", type: "TEXT", notNull: false, primaryKeyPosition: 0, hidden: 0),
@@ -123,8 +122,7 @@ public final class OpenClawNativeStateSQLite: @unchecked Sendable {
           scopes_json TEXT NOT NULL,
           updated_at_ms INTEGER NOT NULL,
           PRIMARY KEY (device_id, role)
-        ) STRICT;
-
+        ) STRICT;\n
         CREATE INDEX IF NOT EXISTS idx_device_auth_tokens_updated
           ON device_auth_tokens(updated_at_ms DESC, device_id, role);
         """,
@@ -151,8 +149,7 @@ public final class OpenClawNativeStateSQLite: @unchecked Sendable {
           command TEXT NOT NULL,
           mode TEXT NOT NULL,
           timestamp REAL NOT NULL
-        ) STRICT;
-
+        ) STRICT;\n
         CREATE INDEX IF NOT EXISTS idx_macos_port_guardian_records_port
           ON macos_port_guardian_records(port, timestamp DESC);
         """,
