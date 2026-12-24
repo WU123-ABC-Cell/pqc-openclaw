@@ -39,10 +39,6 @@ jobs:
           sdk="$(xcrun --sdk iphonesimulator --show-sdk-version)"
           echo "IOS_SDK=$sdk"
           [[ "$sdk" == 26.* ]]
-      - uses: ./.github/actions/setup-node-env
-        with:
-          node-version: "24.16.0"
-          install-bun: "false"
       - name: Prepare XcodeGen and select an available iOS 26 iPhone
         id: ready
         run: |
@@ -51,7 +47,6 @@ jobs:
           ./scripts/install-xcodegen.sh "$tools"
           echo "$tools" >> "$GITHUB_PATH"
           "$tools/xcodegen" --version
-          node -v
           xcrun simctl list devices available --json > "$RUNNER_TEMP/devices.json"
           python3 - "$RUNNER_TEMP/devices.json" <<'PY'
           import json, os, sys, uuid
@@ -68,7 +63,8 @@ jobs:
           with open(os.environ["GITHUB_ENV"],"a") as env:
               print("SIM_ID=" + str(uuid.UUID(phone["udid"])).upper(),file=env)
           PY
-      - name: Run pinned OpenClawKit twice inside an iPhone simulator
+      - name: Compile the pinned iOS simulator identity probe
+        id: probe
         timeout-minutes: 30
         run: |
           set -euo pipefail
@@ -84,12 +80,37 @@ jobs:
           test "$(lipo -archs "$app/IdentityProof")" = "$(uname -m)"
           test "$(plutil -extract DTPlatformName raw "$app/Info.plist")" = iphonesimulator
           echo "IOS_NATIVE_SIMULATOR_BUILD=PASS"
+      - uses: ./.github/actions/setup-node-env
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        id: tools
+        timeout-minutes: 6
+        with:
+          node-version: "24.16.0"
+          install-bun: "false"
+          install-deps: "false"
+          use-actions-cache: "false"
+      - name: Install locked build and verification dependencies
+        id: deps
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        timeout-minutes: 12
+        run: |
+          set -euo pipefail
+          node -v
+          pnpm --version
+          pnpm install --frozen-lockfile --ignore-scripts --config.fetch-retries=1 --reporter=append-only
+      - name: Run pinned OpenClawKit twice inside an iPhone simulator
+        timeout-minutes: 12
+        run: |
+          set -euo pipefail
+          umask 077
+          fixture=validation/.github/scripts/ios-native
+          app="$RUNNER_TEMP/ios-identity/Build/Products/Debug-iphonesimulator/IdentityProof.app"
           trap 'xcrun simctl shutdown "$SIM_ID" || true' EXIT
           xcrun simctl bootstatus "$SIM_ID" -b
           git diff --exit-code --quiet -- apps/shared/OpenClawKit/Sources src/infra src/gateway packages/gateway-client/src
           node --import tsx "$fixture/verify.mjs" "$app"
       - name: Build the unmodified OpenClaw iOS Debug app and verify its embedded revision
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && steps.deps.outcome == 'success' }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
