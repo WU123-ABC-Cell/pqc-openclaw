@@ -274,8 +274,8 @@ public enum DeviceIdentityStore {
         }
     }
 
-    static func generateMaterial() -> DeviceIdentityMaterial {
-        let privateKey = try! MLDSA65.PrivateKey()
+    static func generateMaterial() throws -> DeviceIdentityMaterial {
+        let privateKey = try MLDSA65.PrivateKey()
         let publicKey = privateKey.publicKey
         let publicKeyData = publicKey.rawRepresentation
         let privateKeyData = privateKey.seedRepresentation

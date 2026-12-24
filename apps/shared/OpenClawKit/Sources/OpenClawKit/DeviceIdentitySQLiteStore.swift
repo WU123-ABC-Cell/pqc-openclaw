@@ -177,7 +177,7 @@ enum DeviceIdentitySQLiteStore {
             if let existing {
                 selected = existing
             } else {
-                selected = DeviceIdentityStore.generateMaterial()
+                selected = try DeviceIdentityStore.generateMaterial()
                 try self.insertIdentity(
                     database,
                     key: profile.databaseIdentityKey,
