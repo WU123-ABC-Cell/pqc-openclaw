@@ -12,7 +12,7 @@ env:
 jobs:
   ios:
     runs-on: macos-26-intel
-    timeout-minutes: 150
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
         with:
@@ -135,8 +135,8 @@ jobs:
           git diff --exit-code --quiet -- 'apps/ios/**/*.swift' apps/shared/OpenClawKit/Sources
           echo "IOS_OPENCLAW_DEBUG_BUILD=PASS"
           echo "OPENCLAW_E2E_APP=$(dirname "$plist")" >> "$GITHUB_ENV"
-      - name: Launch the installed app and verify no-secret, correct-token and wrong-token sessions
-        timeout-minutes: 70
+      - name: Verify the installed app, signed retries and same-install token correction
+        timeout-minutes: 105
         run: |
           set -euo pipefail
           umask 077
@@ -157,8 +157,18 @@ jobs:
           seed="$seedData/Build/Products/Debug-iphonesimulator/CredentialSeed.app"
           test "$(plutil -extract CFBundleIdentifier raw "$seed/Info.plist")" = "$bundle"
           test "$(plutil -extract CFBundleExecutable raw "$seed/Info.plist")" = CredentialSeed
+          # The UI test host has a different bundle ID. It only confirms
+          # the setup link staged in the already installed product.
+          uiData="$RUNNER_TEMP/ios-recovery-ui"
+          [[ "$bundle" =~ ^[A-Za-z0-9.-]+$ ]]
+          printf 'let recoveryProductID = "%s"\n' "$bundle" > "$fixture/RecoveryTarget.swift"
+          (cd "$fixture" && xcodegen generate --spec recovery.yml)
+          xcodebuild -quiet -project "$fixture/Recovery.xcodeproj" -scheme RecoveryUITests \
+            -configuration Debug -destination "platform=iOS Simulator,id=$SIM_ID" \
+            -derivedDataPath "$uiData" build-for-testing
+          echo "IOS_RECOVERY_DRIVER_BUILD=PASS"
           failed=0
-          for scenario in none wrong correct; do
+          for scenario in recovery none wrong correct; do
             set +e
             (
               set -euo pipefail
@@ -187,7 +197,7 @@ jobs:
                 OPENCLAW_SKIP_BROWSER_CONTROL_SERVER=1 OPENCLAW_SKIP_CANVAS_HOST=1 OPENCLAW_SKIP_CHANNELS=1 \
                 OPENCLAW_SKIP_CRON=1 OPENCLAW_SKIP_GMAIL_WATCHER=1 OPENCLAW_SKIP_PROVIDERS=1 \
                 node --import tsx validation/.github/scripts/ios-native/app-handshake.mjs \
-                "$OPENCLAW_E2E_APP" "$bundle" "$scenario" "$seed" 3>&1 >"$tmp/private.log" 2>&1
+                "$OPENCLAW_E2E_APP" "$bundle" "$scenario" "$seed" "$fixture" "$uiData" 3>&1 >"$tmp/private.log" 2>&1
             )
             rc=$?
             set -e

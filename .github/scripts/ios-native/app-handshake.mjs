@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync, writeSync } from "node:fs";
+import { existsSync, readFileSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
@@ -13,7 +13,8 @@ const udid = process.env.SIM_ID;
 const app = resolve(process.argv[2]);
 const bundle = process.argv[3];
 const scenario = process.argv[4] ?? "none";
-assert(["correct", "wrong", "none"].includes(scenario));
+const recovery = scenario === "recovery";
+assert(["correct", "wrong", "none", "recovery"].includes(scenario));
 const prefix = scenario === "none" ? "IOS_E2E_" : "IOS_TOKEN_" + scenario.toUpperCase() + "_";
 const mark = (name) => writeSync(3, prefix + name + "=PASS\n");
 let stage = "preflight";
@@ -73,13 +74,13 @@ async function launch(port, waitForProof, token) {
     stage = "check-install";
     const installed = await sim("get_app_container", [bundle, "app"]);
     assert(installed.endsWith("/OpenClaw.app"));
-    const { stdout } = await exec("plutil", [
+    const { stdout: revision } = await exec("plutil", [
       "-extract",
       "OpenClawGitCommit",
       "raw",
       join(installed, "Info.plist"),
     ]);
-    assert(stdout.trim() === process.env.PRODUCT_SHA);
+    assert(revision.trim() === process.env.PRODUCT_SHA);
     mark("INSTALLED_APP_SHA");
     const data = await sim("get_app_container", [bundle, "data"]);
     assert(data.startsWith("/"));
@@ -88,15 +89,15 @@ async function launch(port, waitForProof, token) {
     assert(!existsSync(state) && !existsSync(log));
     stage = "launch";
     // Only launch the installed product. No token is supplied via arguments or environment.
-    const start = async () => {
+    const start = async (automatic = true) => {
       const result = await sim(
         "launch",
         [
           bundle,
           "-gateway.autoconnect",
-          "YES",
+          automatic ? "YES" : "NO",
           "-gateway.manual.enabled",
-          "YES",
+          automatic ? "YES" : "NO",
           "-gateway.manual.host",
           "127.0.0.1",
           "-gateway.manual.port",
@@ -113,16 +114,82 @@ async function launch(port, waitForProof, token) {
     };
     await start();
     stage = "handshake";
-    const timeout = AbortSignal.timeout(240000);
+    const timeout = AbortSignal.timeout(recovery ? 1200000 : 240000);
     const logText = () => (existsSync(log) ? readFileSync(log, "utf8") : "");
     const attempt = "url=ws://127.0.0.1:" + port;
     const connected = "] gateway connected host=127.0.0.1 scheme=ws";
+    const database = join(state, "state", "openclaw.sqlite");
+    const inode = (path) => statSync(path, { bigint: true }).ino;
+    const binary = join(installed, "OpenClaw");
+    const appInode = inode(binary);
+    let dbInode;
+    const correct = async (previous, beginCorrection) => {
+      stage = "rejection-check";
+      const before = logText();
+      assert(
+        before.includes(attempt) &&
+          before.includes("] gateway connect error:") &&
+          !before.includes(connected),
+        "rejection-log",
+      );
+      checkDatabase(database, previous);
+      dbInode = inode(database);
+      mark("REJECTED_SQLITE_MATCH");
+      // Stop the retry loop before delivering the corrected endpoint. Leave
+      // the installation, its Keychain, data container and gateway intact.
+      await sim("terminate", [bundle]);
+      const shared = beginCorrection();
+      assert(shared !== token && /^[0-9a-f]{64}$/.test(shared));
+      stage = "correction-launch";
+      await start(false);
+      mark("RELAUNCHED_AUTOCONNECT_OFF");
+      await delay(12000);
+      stage = "stage-link";
+      await sim("openurl", [
+        "openclaw-debug://gateway?host=127.0.0.1&port=" + port + "&tls=0&token=" + shared,
+      ]);
+      mark("SETUP_LINK_DELIVERED");
+      stage = "confirm-link";
+      try {
+        const { stdout, stderr } = await exec(
+          "xcodebuild",
+          [
+            "-project",
+            resolve(process.argv[6], "Recovery.xcodeproj"),
+            "-scheme",
+            "RecoveryUITests",
+            "-configuration",
+            "Debug",
+            "-destination",
+            "platform=iOS Simulator,id=" + udid,
+            "-derivedDataPath",
+            resolve(process.argv[7]),
+            "-parallel-testing-enabled",
+            "NO",
+            "-only-testing:RecoveryUITests/RecoveryUITests/testConfirmStagedLink",
+            "test-without-building",
+          ],
+          { timeout: 600000, maxBuffer: 16 * 1024 * 1024 },
+        );
+        assert((stdout + stderr).includes("** TEST SUCCEEDED **"), "ui-proof");
+      } catch (error) {
+        const output = String(error.stdout) + String(error.stderr);
+        for (const code of ["unexpected-system-prompt", "no-enabled-connect-button"]) {
+          if (output.includes(code)) {
+            throw new Error(code, { cause: error });
+          }
+        }
+        throw new Error("ui-test", { cause: error });
+      }
+      mark("CONFIRM_LINK_UI_TEST");
+      stage = "recovery";
+    };
     const proof = await Promise.race([
       waitForProof(async () => {
         await sim("terminate", [bundle]);
         await start();
         mark("RELAUNCHED_AFTER_APPROVAL");
-      }),
+      }, correct),
       new Promise((_, reject) => {
         timeout.addEventListener("abort", () => reject(new Error("handshake-timeout")), {
           once: true,
@@ -155,7 +222,17 @@ async function launch(port, waitForProof, token) {
       mark("CLIENT_CONNECTED_LOG");
     }
     stage = "sqlite";
-    checkDatabase(join(state, "state", "openclaw.sqlite"), proof);
+    checkDatabase(database, proof);
+    if (recovery) {
+      assert(
+        (await sim("get_app_container", [bundle, "data"])) === data &&
+          (await sim("get_app_container", [bundle, "app"])) === installed &&
+          inode(binary) === appInode &&
+          inode(database) === dbInode,
+        "installation-changed",
+      );
+      mark("SAME_INSTALL_AND_DATABASE");
+    }
     mark("APP_SQLITE_MATCH");
   } finally {
     await sim("terminate", [bundle]).catch(() => {});

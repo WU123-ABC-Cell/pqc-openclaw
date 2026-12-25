@@ -8,6 +8,7 @@ import { createRequire } from "node:module";
 import { createConnection, createServer } from "node:net";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { retryWindow } from "./retry-window.mjs";
 
 const host = "127.0.0.1";
 const { Receiver } = createRequire(resolve("package.json"))("ws");
@@ -59,6 +60,7 @@ function trackSession(verify, pass, fail, mark, expected) {
     device,
     hello = false;
   let rejected = false;
+  let sample;
   let operator = false;
   const stamp = (name) => mark(operator ? "OPERATOR_" + name : name);
   const pending = new Map();
@@ -104,6 +106,7 @@ function trackSession(verify, pass, fail, mark, expected) {
         stamp("SHARED_TOKEN_SENT");
       }
       device = { role, id: proof.id, publicKey: proof.publicKey };
+      sample = expected.window?.observe(device, expected.reject);
       connectId = frame.id;
       mark(operator ? "OPENCLAW_IOS_OPERATOR_MLDSA65_V2" : "OPENCLAW_IOS_NODE_MLDSA65_V2");
     } else if (!fromApp && frame.type === "res" && connectId && frame.id === connectId) {
@@ -183,6 +186,9 @@ function trackSession(verify, pass, fail, mark, expected) {
       if (code !== 1008) {
         return fail("expected-policy-close");
       }
+      if (sample) {
+        sample.rejected = true;
+      }
       stamp("WS_1008");
       pass({ ...device, rejected: true });
     }
@@ -191,7 +197,7 @@ function trackSession(verify, pass, fail, mark, expected) {
 }
 
 export async function withGateway(run, mark, scenario = "none") {
-  assert(["none", "correct", "wrong"].includes(scenario), "scenario");
+  assert(["none", "correct", "wrong", "recovery"].includes(scenario), "scenario");
   const root = process.env.OPENCLAW_STATE_DIR;
   assert(root && process.env.OPENCLAW_CONFIG_PATH === resolve(root, "openclaw.json"));
   const reservation = createServer();
@@ -202,8 +208,13 @@ export async function withGateway(run, mark, scenario = "none") {
     scenario === "none"
       ? { mode: "none" }
       : { mode: "token", token: randomBytes(32).toString("hex"), allowTailscale: false };
-  const reject = scenario === "wrong";
-  const expected = { reject, token: reject ? randomBytes(32).toString("hex") : auth.token };
+  const recovery = scenario === "recovery";
+  const reject = scenario === "wrong" || recovery;
+  let expected = {
+    reject,
+    window: recovery ? retryWindow() : undefined,
+    token: reject ? randomBytes(32).toString("hex") : auth.token,
+  };
   assert(!reject || expected.token !== auth.token, "distinct-tokens");
   writeFileSync(
     process.env.OPENCLAW_CONFIG_PATH,
@@ -233,7 +244,11 @@ export async function withGateway(run, mark, scenario = "none") {
   const sockets = new Set();
   let proof = Promise.withResolvers();
   proof.promise.catch(() => {});
-  const fail = (reason) => proof.reject(new Error(reason));
+  let failure;
+  const fail = (reason) => {
+    failure ??= new Error(reason);
+    proof.reject(failure);
+  };
   // The app starts both roles when configured with a shared token.
   const roles = new Map();
   const record = (result) => {
@@ -248,7 +263,17 @@ export async function withGateway(run, mark, scenario = "none") {
     }
     proof.resolve(node);
   };
+  const nextPhase = (correctToken) => {
+    if (failure) {
+      throw failure;
+    }
+    expected = { ...expected, token: correctToken, reject: false };
+    proof = Promise.withResolvers();
+    proof.promise.catch(() => {});
+    roles.clear();
+  };
   const bridge = createServer((app) => {
+    const phase = expected;
     const upstream = createConnection({ host, port });
     for (const socket of [app, upstream]) {
       sockets.add(socket);
@@ -260,7 +285,11 @@ export async function withGateway(run, mark, scenario = "none") {
     }
     const { receive, onClose } = trackSession(
       resolveDeviceSignaturePayloadVersion,
-      record,
+      (result) => {
+        if (phase === expected) {
+          record(result);
+        }
+      },
       fail,
       mark,
       expected,
@@ -274,13 +303,25 @@ export async function withGateway(run, mark, scenario = "none") {
     mark("REAL_GATEWAY_LOOPBACK");
     await run(
       appPort,
-      async (restart) => {
+      async (restart, correct) => {
         let result = await proof.promise;
+        if (recovery) {
+          assert(result.rejected && expected.reject);
+          await expected.window.finish();
+          assert(!(await getPairedDevice(result.id)), "unexpected-pairing");
+          mark("WRONG_TOKEN_UNPAIRED");
+          await correct(result, () => {
+            nextPhase(auth.token);
+            return auth.token;
+          });
+          result = await proof.promise;
+        }
         if (result.requestId) {
           // Operator pairing can win the race. Only approve the authenticated
           // simulator's same-key, scope-free node addition in this fresh state.
           assert(
-            scenario === "correct" && deriveDeviceIdFromPublicKey(result.publicKey) === result.id,
+            (scenario === "correct" || recovery) &&
+              deriveDeviceIdFromPublicKey(result.publicKey) === result.id,
           );
           const pairedOperator = await getPairedDevice(result.id);
           const { pending } = await listDevicePairing();
@@ -303,9 +344,7 @@ export async function withGateway(run, mark, scenario = "none") {
           );
           mark("NODE_ROLE_APPROVED");
           const original = result;
-          proof = Promise.withResolvers();
-          proof.promise.catch(() => {});
-          roles.clear();
+          nextPhase(auth.token);
           await restart();
           result = await proof.promise;
           assert(
@@ -316,7 +355,7 @@ export async function withGateway(run, mark, scenario = "none") {
           );
         }
         const paired = await getPairedDevice(result.id);
-        if (reject) {
+        if (expected.reject) {
           assert(
             result.rejected &&
               !paired &&
@@ -342,6 +381,9 @@ export async function withGateway(run, mark, scenario = "none") {
       },
       expected.token,
     );
+    if (failure) {
+      throw failure;
+    }
   } finally {
     for (const socket of sockets) {
       socket.destroy();
