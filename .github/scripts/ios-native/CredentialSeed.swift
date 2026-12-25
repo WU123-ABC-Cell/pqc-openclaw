@@ -27,6 +27,11 @@ struct CredentialSeed: App {
             let path = docs.appendingPathComponent("seed.json")
             let input = try JSONDecoder().decode(Input.self, from: Data(contentsOf: path))
             try files.removeItem(at: path)
+            let nodeService = "ai.openclawfoundation.app.node"
+            guard GenericPasswordKeychainStore.loadString(service: nodeService, account: "instanceId") == nil,
+                  GenericPasswordKeychainStore.saveString(
+                      input.instance.uuidString, service: nodeService, account: "instanceId")
+            else { return }
             let owner = "manual|127.0.0.1|\(input.port)"
             guard let key = GatewayStableIdentifier.storageComponent(owner) else { return }
             let account = "gateway-credentials.\(input.instance.uuidString).v2.\(key)"

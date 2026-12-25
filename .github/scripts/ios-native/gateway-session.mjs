@@ -59,6 +59,8 @@ function trackSession(verify, pass, fail, mark, expected) {
     device,
     hello = false;
   let rejected = false;
+  let operator = false;
+  const stamp = (name) => mark(operator ? "OPERATOR_" + name : name);
   const pending = new Map();
   const receive = (frame, fromApp) => {
     if (!fromApp && frame.type === "event" && frame.event === "connect.challenge") {
@@ -71,7 +73,11 @@ function trackSession(verify, pass, fail, mark, expected) {
     } else if (fromApp && frame.type === "req" && frame.method === "connect") {
       const { client, role, scopes, device: proof } = frame.params;
       assert(!connectId && frame.id && challenge, "connect-order");
-      assert(client.id === "openclaw-ios" && client.mode === "node" && role === "node", "client");
+      operator = role === "operator" && client.mode === "ui" && Boolean(expected.token);
+      assert(
+        client.id === "openclaw-ios" && (operator || (client.mode === "node" && role === "node")),
+        "client",
+      );
       assert(client.platform.startsWith("iOS 26.") && client.deviceFamily === "iPhone", "platform");
       assert(proof && proof.nonce === challenge.nonce && proof.signedAt === challenge.ts, "nonce");
       assert(
@@ -92,12 +98,14 @@ function trackSession(verify, pass, fail, mark, expected) {
       );
       if (expected.token) {
         const auth = frame.params.auth;
-        assert(auth?.token === expected.token && Object.keys(auth).length === 1, "shared-token");
-        mark("SHARED_TOKEN_SENT");
+        assert(auth?.token, "shared-token-missing");
+        assert(auth.token === expected.token, "shared-token-value");
+        assert(Object.keys(auth).length === 1, "additional-credential");
+        stamp("SHARED_TOKEN_SENT");
       }
-      device = { id: proof.id, publicKey: proof.publicKey };
+      device = { role, id: proof.id, publicKey: proof.publicKey };
       connectId = frame.id;
-      mark("OPENCLAW_IOS_NODE_MLDSA65_V2");
+      mark(operator ? "OPENCLAW_IOS_OPERATOR_MLDSA65_V2" : "OPENCLAW_IOS_NODE_MLDSA65_V2");
     } else if (!fromApp && frame.type === "res" && connectId && frame.id === connectId) {
       if (expected.reject) {
         const details = frame.error?.details;
@@ -108,19 +116,32 @@ function trackSession(verify, pass, fail, mark, expected) {
             details.authReason === "token_mismatch",
           "expected-token-mismatch",
         );
-        mark("AUTH_TOKEN_MISMATCH");
+        stamp("AUTH_TOKEN_MISMATCH");
         rejected = true;
         return;
       }
       if (!frame.ok) {
-        const code = frame.error?.details?.code;
+        const details = frame.error?.details;
+        const code = details?.code;
+        if (
+          expected.token &&
+          !operator &&
+          code === "PAIRING_REQUIRED" &&
+          details.reason === "role-upgrade" &&
+          details.requestedRole === "node" &&
+          details.deviceId === device.id &&
+          details.requestId
+        ) {
+          mark("NODE_ROLE_APPROVAL_REQUIRED");
+          return pass({ ...device, requestId: details.requestId });
+        }
         return fail(/^[A-Z_]{3,60}$/.test(code) ? code : "connect-rejected");
       }
       const data = frame.payload;
       assert(
         !hello &&
           data?.type === "hello-ok" &&
-          data.auth?.role === "node" &&
+          data.auth?.role === device.role &&
           data.protocol === 4 &&
           data.server?.connId,
         "hello",
@@ -130,9 +151,14 @@ function trackSession(verify, pass, fail, mark, expected) {
         "device-grant",
       );
       hello = true;
+      if (operator) {
+        mark("HELLO_OK_PROTOCOL_4_OPERATOR_GRANT");
+        return pass(device);
+      }
       mark("HELLO_OK_PROTOCOL_4_NODE_GRANT");
     } else if (
       hello &&
+      !operator &&
       fromApp &&
       frame.type === "req" &&
       frame.id &&
@@ -157,7 +183,7 @@ function trackSession(verify, pass, fail, mark, expected) {
       if (code !== 1008) {
         return fail("expected-policy-close");
       }
-      mark("WS_1008");
+      stamp("WS_1008");
       pass({ ...device, rejected: true });
     }
   };
@@ -194,7 +220,9 @@ export async function withGateway(run, mark, scenario = "none") {
   const { resolveDeviceSignaturePayloadVersion } = await product(
     "src/gateway/server/ws-connection/handshake-auth-helpers.ts",
   );
-  const { getPairedDevice } = await product("src/infra/device-pairing.ts");
+  const { getPairedDevice, listDevicePairing, approveDevicePairing } = await product(
+    "src/infra/device-pairing.ts",
+  );
   const { deriveDeviceIdFromPublicKey } = await product("src/infra/device-identity.ts");
   const gateway = await startGatewayServer(port, {
     host,
@@ -203,9 +231,23 @@ export async function withGateway(run, mark, scenario = "none") {
     sidecarStartup: "defer",
   });
   const sockets = new Set();
-  const proof = Promise.withResolvers();
+  let proof = Promise.withResolvers();
   proof.promise.catch(() => {});
   const fail = (reason) => proof.reject(new Error(reason));
+  // The app starts both roles when configured with a shared token.
+  const roles = new Map();
+  const record = (result) => {
+    roles.set(result.role, result);
+    const node = roles.get("node");
+    const operator = roles.get("operator");
+    if (!node || (expected.token && !operator)) {
+      return;
+    }
+    if (operator && (operator.id !== node.id || operator.publicKey !== node.publicKey)) {
+      return fail("role-identity-mismatch");
+    }
+    proof.resolve(node);
+  };
   const bridge = createServer((app) => {
     const upstream = createConnection({ host, port });
     for (const socket of [app, upstream]) {
@@ -218,7 +260,7 @@ export async function withGateway(run, mark, scenario = "none") {
     }
     const { receive, onClose } = trackSession(
       resolveDeviceSignaturePayloadVersion,
-      proof.resolve,
+      record,
       fail,
       mark,
       expected,
@@ -232,8 +274,47 @@ export async function withGateway(run, mark, scenario = "none") {
     mark("REAL_GATEWAY_LOOPBACK");
     await run(
       appPort,
-      async () => {
-        const result = await proof.promise;
+      async (restart) => {
+        let result = await proof.promise;
+        if (result.requestId) {
+          // Operator pairing can win the race. Only approve the authenticated
+          // simulator's same-key, scope-free node addition in this fresh state.
+          assert(
+            scenario === "correct" && deriveDeviceIdFromPublicKey(result.publicKey) === result.id,
+          );
+          const pairedOperator = await getPairedDevice(result.id);
+          const { pending } = await listDevicePairing();
+          const request = pending.find((entry) => entry.requestId === result.requestId);
+          assert(
+            pairedOperator?.publicKey === result.publicKey &&
+              pairedOperator.roles?.includes("operator") &&
+              request?.deviceId === result.id &&
+              request.publicKey === result.publicKey &&
+              request.clientId === "openclaw-ios" &&
+              request.role === "node" &&
+              !request.roles?.some((r) => r !== "node") &&
+              !request.scopes?.length,
+            "unexpected-node-request",
+          );
+          const approved = await approveDevicePairing(result.requestId, { callerScopes: [] });
+          assert(
+            approved?.status === "approved" && approved.device.deviceId === result.id,
+            "approval",
+          );
+          mark("NODE_ROLE_APPROVED");
+          const original = result;
+          proof = Promise.withResolvers();
+          proof.promise.catch(() => {});
+          roles.clear();
+          await restart();
+          result = await proof.promise;
+          assert(
+            !result.requestId &&
+              result.id === original.id &&
+              result.publicKey === original.publicKey,
+            "approved-retry",
+          );
+        }
         const paired = await getPairedDevice(result.id);
         if (reject) {
           assert(

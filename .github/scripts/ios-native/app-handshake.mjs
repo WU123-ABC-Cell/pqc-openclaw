@@ -88,34 +88,41 @@ async function launch(port, waitForProof, token) {
     assert(!existsSync(state) && !existsSync(log));
     stage = "launch";
     // Only launch the installed product. No token is supplied via arguments or environment.
-    const result = await sim(
-      "launch",
-      [
-        bundle,
-        "-gateway.autoconnect",
-        "YES",
-        "-gateway.manual.enabled",
-        "YES",
-        "-gateway.manual.host",
-        "127.0.0.1",
-        "-gateway.manual.port",
-        String(port),
-        "-gateway.manual.tls",
-        "NO",
-        "-node.instanceId",
-        instance,
-      ],
-      { ...process.env, SIMCTL_CHILD_OPENCLAW_STATE_DIR: state },
-    );
-    assert(result.startsWith(bundle + ":") && /:\s*[1-9]\d*$/.test(result));
-    mark("OPENCLAW_APP_LAUNCH");
+    const start = async () => {
+      const result = await sim(
+        "launch",
+        [
+          bundle,
+          "-gateway.autoconnect",
+          "YES",
+          "-gateway.manual.enabled",
+          "YES",
+          "-gateway.manual.host",
+          "127.0.0.1",
+          "-gateway.manual.port",
+          String(port),
+          "-gateway.manual.tls",
+          "NO",
+          "-node.instanceId",
+          instance,
+        ],
+        { ...process.env, SIMCTL_CHILD_OPENCLAW_STATE_DIR: state },
+      );
+      assert(result.startsWith(bundle + ":") && /:\s*[1-9]\d*$/.test(result));
+      mark("OPENCLAW_APP_LAUNCH");
+    };
+    await start();
     stage = "handshake";
     const timeout = AbortSignal.timeout(240000);
     const logText = () => (existsSync(log) ? readFileSync(log, "utf8") : "");
     const attempt = "url=ws://127.0.0.1:" + port;
     const connected = "] gateway connected host=127.0.0.1 scheme=ws";
     const proof = await Promise.race([
-      waitForProof(),
+      waitForProof(async () => {
+        await sim("terminate", [bundle]);
+        await start();
+        mark("RELAUNCHED_AFTER_APPROVAL");
+      }),
       new Promise((_, reject) => {
         timeout.addEventListener("abort", () => reject(new Error("handshake-timeout")), {
           once: true,

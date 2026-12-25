@@ -6,13 +6,19 @@ targets:
   CredentialSeed:
     type: application
     platform: iOS
+    configFiles:
+      Debug: ../../../../apps/ios/Signing.xcconfig
     sources:
       - CredentialSeed.swift
       - ../../../../apps/ios/Sources/Services/ExactOpaqueIdentifier.swift
       - ../../../../apps/shared/OpenClawKit/Sources/OpenClawKit/GenericPasswordKeychainStore.swift
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: org.openclawtest.CredentialSeed
+        DEVELOPMENT_TEAM: "$(OPENCLAW_DEVELOPMENT_TEAM)"
+        PRODUCT_BUNDLE_IDENTIFIER: "$(OPENCLAW_DEBUG_APP_BUNDLE_ID)"
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_ENTITLEMENTS: "../../../../apps/ios/Sources/OpenClaw.entitlements"
+        OPENCLAW_ACTIVE_APP_GROUP_ID: "$(OPENCLAW_DEBUG_APP_GROUP_ID)"
         SWIFT_VERSION: "6.0"
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_UILaunchScreen_Generation: YES

@@ -12,7 +12,7 @@ env:
 jobs:
   ios:
     runs-on: macos-26-intel
-    timeout-minutes: 120
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
         with:
@@ -135,8 +135,8 @@ jobs:
           git diff --exit-code --quiet -- 'apps/ios/**/*.swift' apps/shared/OpenClawKit/Sources
           echo "IOS_OPENCLAW_DEBUG_BUILD=PASS"
           echo "OPENCLAW_E2E_APP=$(dirname "$plist")" >> "$GITHUB_ENV"
-      - name: Launch the installed app and verify no-secret, correct-token and wrong-token node sessions
-        timeout-minutes: 32
+      - name: Launch the installed app and verify no-secret, correct-token and wrong-token sessions
+        timeout-minutes: 70
         run: |
           set -euo pipefail
           umask 077
@@ -157,7 +157,9 @@ jobs:
           seed="$seedData/Build/Products/Debug-iphonesimulator/CredentialSeed.app"
           test "$(plutil -extract CFBundleIdentifier raw "$seed/Info.plist")" = "$bundle"
           test "$(plutil -extract CFBundleExecutable raw "$seed/Info.plist")" = CredentialSeed
-          for scenario in none correct wrong; do
+          failed=0
+          for scenario in none wrong correct; do
+            set +e
             (
               set -euo pipefail
               tmp="$(mktemp -d "$RUNNER_TEMP/ios-gateway.XXXXXXXX")"
@@ -187,5 +189,12 @@ jobs:
                 node --import tsx validation/.github/scripts/ios-native/app-handshake.mjs \
                 "$OPENCLAW_E2E_APP" "$bundle" "$scenario" "$seed" 3>&1 >"$tmp/private.log" 2>&1
             )
+            rc=$?
+            set -e
+            if [[ $rc != 0 ]]; then
+              echo "IOS_SESSION_FAILED=$scenario"
+              failed=1
+            fi
           done
+          test "$failed" = 0
           git diff --exit-code --quiet HEAD -- src packages 'apps/ios/**/*.swift' apps/shared/OpenClawKit/Sources
