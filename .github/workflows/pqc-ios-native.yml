@@ -61,6 +61,8 @@ jobs:
           print("IOS_RUNTIME=" + runtime)
           print("IOS_DEVICE=" + phone["name"])
           with open(os.environ["GITHUB_ENV"],"a") as env:
+              print("SIM_RUNTIME=" + runtime,file=env)
+              print("SIM_TYPE=" + phone["deviceTypeIdentifier"],file=env)
               print("SIM_ID=" + str(uuid.UUID(phone["udid"])).upper(),file=env)
           PY
       - name: Compile the pinned iOS simulator identity probe
@@ -133,7 +135,7 @@ jobs:
           git diff --exit-code --quiet -- 'apps/ios/**/*.swift' apps/shared/OpenClawKit/Sources
           echo "IOS_OPENCLAW_DEBUG_BUILD=PASS"
           echo "OPENCLAW_E2E_APP=$(dirname "$plist")" >> "$GITHUB_ENV"
-      - name: Launch the installed OpenClaw app and verify a signed node session on the real gateway
+      - name: Launch the installed app and verify no-secret, correct-token and wrong-token node sessions
         timeout-minutes: 32
         run: |
           set -euo pipefail
@@ -146,20 +148,44 @@ jobs:
           echo "IOS_E2E_APP_SHA=$PRODUCT_SHA"
           echo "IOS_E2E_GATEWAY_SHA=$(git rev-parse HEAD)"
           git diff --exit-code --quiet HEAD -- src packages 'apps/ios/**/*.swift' apps/shared/OpenClawKit/Sources
-          tmp="$(mktemp -d "$RUNNER_TEMP/ios-gateway.XXXXXXXX")"
-          tmp="$(cd "$tmp" && pwd -P)"
-          cleanup() {
-            xcrun simctl shutdown "$SIM_ID" || true
-            rm -rf -- "$tmp"
-          }
-          trap cleanup EXIT
-          xcrun simctl bootstatus "$SIM_ID" -b
-          mkdir "$tmp/state"
-          env -i PATH="$PATH" HOME="$HOME" TMPDIR="$TMPDIR" LANG=en_US.UTF-8 \
-            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" SIM_ID="$SIM_ID" PRODUCT_SHA="$PRODUCT_SHA" \
-            OPENCLAW_HOME="$tmp" OPENCLAW_STATE_DIR="$tmp/state" OPENCLAW_CONFIG_PATH="$tmp/state/openclaw.json" \
-            OPENCLAW_SKIP_BROWSER_CONTROL_SERVER=1 OPENCLAW_SKIP_CANVAS_HOST=1 OPENCLAW_SKIP_CHANNELS=1 \
-            OPENCLAW_SKIP_CRON=1 OPENCLAW_SKIP_GMAIL_WATCHER=1 OPENCLAW_SKIP_PROVIDERS=1 \
-            node --import tsx validation/.github/scripts/ios-native/app-handshake.mjs \
-            "$OPENCLAW_E2E_APP" "$bundle" 3>&1 >"$tmp/private.log" 2>&1
+          fixture=validation/.github/scripts/ios-native
+          (cd "$fixture" && xcodegen generate --spec seed.yml)
+          seedData="$RUNNER_TEMP/ios-credential-seed"
+          xcodebuild -quiet -project "$fixture/CredentialSeed.xcodeproj" -scheme CredentialSeed \
+            -configuration Debug -destination "platform=iOS Simulator,id=$SIM_ID" \
+            -derivedDataPath "$seedData" PRODUCT_BUNDLE_IDENTIFIER="$bundle" build
+          seed="$seedData/Build/Products/Debug-iphonesimulator/CredentialSeed.app"
+          test "$(plutil -extract CFBundleIdentifier raw "$seed/Info.plist")" = "$bundle"
+          test "$(plutil -extract CFBundleExecutable raw "$seed/Info.plist")" = CredentialSeed
+          for scenario in none correct wrong; do
+            (
+              set -euo pipefail
+              tmp="$(mktemp -d "$RUNNER_TEMP/ios-gateway.XXXXXXXX")"
+              tmp="$(cd "$tmp" && pwd -P)"
+              disposable=""
+              cleanup() {
+                xcrun simctl shutdown "$SIM_ID" || true
+                if [[ -n "$disposable" ]]; then
+                  xcrun simctl delete "$disposable"
+                fi
+                rm -rf -- "$tmp"
+              }
+              trap cleanup EXIT
+              if [[ "$scenario" != none ]]; then
+                disposable="$(xcrun simctl create "Token-$scenario" "$SIM_TYPE" "$SIM_RUNTIME")"
+                [[ "$disposable" =~ ^[0-9A-Fa-f-]{36}$ ]]
+                SIM_ID="$(printf '%s' "$disposable" | tr '[:lower:]' '[:upper:]')"
+              fi
+              echo "IOS_SESSION=$scenario"
+              xcrun simctl bootstatus "$SIM_ID" -b
+              mkdir "$tmp/state"
+              env -i PATH="$PATH" HOME="$HOME" TMPDIR="$TMPDIR" LANG=en_US.UTF-8 \
+                RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" SIM_ID="$SIM_ID" PRODUCT_SHA="$PRODUCT_SHA" \
+                OPENCLAW_HOME="$tmp" OPENCLAW_STATE_DIR="$tmp/state" OPENCLAW_CONFIG_PATH="$tmp/state/openclaw.json" \
+                OPENCLAW_SKIP_BROWSER_CONTROL_SERVER=1 OPENCLAW_SKIP_CANVAS_HOST=1 OPENCLAW_SKIP_CHANNELS=1 \
+                OPENCLAW_SKIP_CRON=1 OPENCLAW_SKIP_GMAIL_WATCHER=1 OPENCLAW_SKIP_PROVIDERS=1 \
+                node --import tsx validation/.github/scripts/ios-native/app-handshake.mjs \
+                "$OPENCLAW_E2E_APP" "$bundle" "$scenario" "$seed" 3>&1 >"$tmp/private.log" 2>&1
+            )
+          done
           git diff --exit-code --quiet HEAD -- src packages 'apps/ios/**/*.swift' apps/shared/OpenClawKit/Sources

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, writeSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, writeSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
@@ -12,7 +12,10 @@ const exec = promisify(execFile);
 const udid = process.env.SIM_ID;
 const app = resolve(process.argv[2]);
 const bundle = process.argv[3];
-const mark = (name) => writeSync(3, "IOS_E2E_" + name + "=PASS\n");
+const scenario = process.argv[4] ?? "none";
+assert(["correct", "wrong", "none"].includes(scenario));
+const prefix = scenario === "none" ? "IOS_E2E_" : "IOS_TOKEN_" + scenario.toUpperCase() + "_";
+const mark = (name) => writeSync(3, prefix + name + "=PASS\n");
 let stage = "preflight";
 async function sim(action, args, env = process.env) {
   const { stdout } = await exec("xcrun", ["simctl", action, udid, ...args], {
@@ -38,7 +41,32 @@ function checkDatabase(path, proof) {
   }
 }
 
-async function launch(port, waitForProof) {
+async function seedCredential(port, instance, token) {
+  stage = "seed-install";
+  const seed = resolve(process.argv[5]);
+  assert(seed.endsWith("/CredentialSeed.app") && /^[0-9a-f]{64}$/.test(token));
+  await sim("install", [seed]);
+  const data = await sim("get_app_container", [bundle, "data"]);
+  assert(data.startsWith("/"));
+  const input = join(data, "Documents", "seed.json");
+  const ready = join(data, "Documents", "seed.ready");
+  assert(!existsSync(ready));
+  writeFileSync(input, JSON.stringify({ instance, port, token }), { mode: 0o600, flag: "wx" });
+  stage = "seed-keychain";
+  await sim("launch", [bundle]);
+  for (let i = 0; i < 240 && !existsSync(ready); i++) {
+    await delay(250);
+  }
+  assert(!existsSync(input) && readFileSync(ready, "utf8") === "ready", "seed-not-ready");
+  await sim("terminate", [bundle]);
+  mark("KEYCHAIN_READY");
+}
+
+async function launch(port, waitForProof, token) {
+  const instance = randomUUID().toUpperCase();
+  if (token) {
+    await seedCredential(port, instance, token);
+  }
   stage = "install";
   await sim("install", [app]);
   try {
@@ -59,8 +87,7 @@ async function launch(port, waitForProof) {
     const log = join(data, "Library", "Caches", "openclaw-gateway.log");
     assert(!existsSync(state) && !existsSync(log));
     stage = "launch";
-    // Use the app's standard manual gateway preferences, without a fixture mode
-    // or pre-seeded credentials. Device state stays in this installation's sandbox.
+    // Only launch the installed product. No token is supplied via arguments or environment.
     const result = await sim(
       "launch",
       [
@@ -76,7 +103,7 @@ async function launch(port, waitForProof) {
         "-gateway.manual.tls",
         "NO",
         "-node.instanceId",
-        randomUUID(),
+        instance,
       ],
       { ...process.env, SIMCTL_CHILD_OPENCLAW_STATE_DIR: state },
     );
@@ -105,12 +132,21 @@ async function launch(port, waitForProof) {
       throw error;
     });
     stage = "app-confirmation";
-    for (let n = 0; n < 240 && !logText().includes(connected); n++) {
+    const confirmation = proof.rejected ? "] gateway connect error:" : connected;
+    for (let n = 0; n < 240 && !logText().includes(confirmation); n++) {
       await delay(250);
     }
     const text = logText();
-    assert(text.includes(attempt) && text.indexOf(connected) > text.indexOf(attempt));
-    mark("CLIENT_CONNECTED_LOG");
+    assert(
+      text.includes(attempt) && text.indexOf(confirmation) > text.indexOf(attempt),
+      "client-log",
+    );
+    if (proof.rejected) {
+      assert(!text.includes(connected), "unexpected-connection");
+      mark("CLIENT_ERROR_LOG");
+    } else {
+      mark("CLIENT_CONNECTED_LOG");
+    }
     stage = "sqlite";
     checkDatabase(join(state, "state", "openclaw.sqlite"), proof);
     mark("APP_SQLITE_MATCH");
@@ -126,12 +162,12 @@ try {
   assert(/^[0-9A-F-]{36}$/.test(udid) && /^[\w.-]+$/.test(bundle));
   assert(app.endsWith("/OpenClaw.app") && /^[0-9a-f]{40}$/.test(process.env.PRODUCT_SHA));
   stage = "start-gateway";
-  await withGateway(launch, mark);
+  await withGateway(launch, mark, scenario);
   mark("REAL_CLIENT_GATEWAY");
   process.exit(0);
 } catch (error) {
   const reason = String(error.message);
   const code = /^[a-zA-Z0-9_-]{1,64}$/.test(reason) ? reason : "failed";
-  writeSync(3, "IOS_E2E_FAILURE=" + stage + "/" + code + "\n");
+  writeSync(3, prefix + "FAILURE=" + stage + "/" + code + "\n");
   process.exit(1);
 }
