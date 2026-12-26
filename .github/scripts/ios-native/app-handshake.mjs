@@ -89,15 +89,15 @@ async function launch(port, waitForProof, token) {
     assert(!existsSync(state) && !existsSync(log));
     stage = "launch";
     // Only launch the installed product. No token is supplied via arguments or environment.
-    const start = async (automatic = true) => {
+    const start = async () => {
       const result = await sim(
         "launch",
         [
           bundle,
           "-gateway.autoconnect",
-          automatic ? "YES" : "NO",
+          "YES",
           "-gateway.manual.enabled",
-          automatic ? "YES" : "NO",
+          "YES",
           "-gateway.manual.host",
           "127.0.0.1",
           "-gateway.manual.port",
@@ -111,8 +111,29 @@ async function launch(port, waitForProof, token) {
       );
       assert(result.startsWith(bundle + ":") && /:\s*[1-9]\d*$/.test(result));
       mark("OPENCLAW_APP_LAUNCH");
+      return result.slice(result.lastIndexOf(":") + 1).trim();
     };
-    await start();
+    const firstPID = await start();
+    const processIdentity = async () => {
+      const { stdout } = await exec("/bin/ps", [
+        "-ww",
+        "-p",
+        firstPID,
+        "-o",
+        "lstart=",
+        "-o",
+        "comm=",
+      ]);
+      assert(stdout.trim().endsWith("OpenClaw"), "app-process");
+      return stdout.trim();
+    };
+    const initialProcess = recovery ? await processIdentity() : undefined;
+    let provedLiveCorrection = false;
+    const verifyLiveCorrection = async () => {
+      assert((await processIdentity()) === initialProcess, "correction-restarted-app");
+      provedLiveCorrection = true;
+      mark("CORRECTED_IN_ORIGINAL_PROCESS");
+    };
     stage = "handshake";
     const timeout = AbortSignal.timeout(recovery ? 2100000 : 240000);
     const logText = () => (existsSync(log) ? readFileSync(log, "utf8") : "");
@@ -137,15 +158,12 @@ async function launch(port, waitForProof, token) {
       checkDatabase(database, previous);
       dbInode = inode(database);
       mark("REJECTED_SQLITE_MATCH");
-      // Stop the retry loop before delivering the corrected endpoint. Leave
-      // the installation, its Keychain, data container and gateway intact.
-      await sim("terminate", [bundle]);
+      // Keep the rejected app running. Any further stale credential now fails
+      // the gateway check instead of being hidden by a controller restart.
+      assert((await processIdentity()) === initialProcess, "retry-restarted-app");
+      mark("REJECTION_PROCESS_STILL_RUNNING");
       const shared = beginCorrection();
       assert(shared !== token && /^[0-9a-f]{64}$/.test(shared));
-      stage = "correction-launch";
-      await start(false);
-      mark("RELAUNCHED_AUTOCONNECT_OFF");
-      await delay(12000);
       stage = "stage-link";
       await sim("openurl", [
         "openclaw-debug://gateway?host=127.0.0.1&port=" + port + "&tls=0&token=" + shared,
@@ -249,6 +267,7 @@ async function launch(port, waitForProof, token) {
       uiFailure.promise,
       waitForProof(async (beginRelaunch) => {
         if (recovery) {
+          await verifyLiveCorrection();
           // Let the tap settle before relaunching for the approved node role.
           await Promise.race([confirmation, delay(15000)]);
           stage = "approved-relaunch";
@@ -273,6 +292,9 @@ async function launch(port, waitForProof, token) {
       }
       throw error;
     });
+    if (recovery && !provedLiveCorrection) {
+      await verifyLiveCorrection();
+    }
     stage = "app-confirmation";
     const expectedLog = proof.rejected ? "] gateway connect error:" : connected;
     for (let n = 0; n < 240 && !logText().includes(expectedLog); n++) {

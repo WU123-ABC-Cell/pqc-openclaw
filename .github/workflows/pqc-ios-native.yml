@@ -1,4 +1,4 @@
-name: PQC iOS 26 native acceptance (6a1efc01ad)
+name: PQC iOS 26 native acceptance (6ce92edb73)
 on:
   push:
     branches: [review/ios-native-304f792592]
@@ -7,7 +7,7 @@ permissions:
   contents: read
 
 env:
-  PRODUCT_SHA: 6a1efc01adcc2cf67813fc6b1de4028da67ce28b
+  PRODUCT_SHA: 6ce92edb735fc837b1933661364396a2e6c6fcc4
 
 jobs:
   ios:
@@ -135,7 +135,7 @@ jobs:
           git diff --exit-code --quiet -- 'apps/ios/**/*.swift' apps/shared/OpenClawKit/Sources
           echo "IOS_OPENCLAW_DEBUG_BUILD=PASS"
           echo "OPENCLAW_E2E_APP=$(dirname "$plist")" >> "$GITHUB_ENV"
-      - name: Verify the installed app, signed retries and same-install token correction
+      - name: Verify the installed app, retry pause and live token correction
         timeout-minutes: 105
         run: |
           set -euo pipefail
@@ -208,3 +208,42 @@ jobs:
           done
           test "$failed" = 0
           git diff --exit-code --quiet HEAD -- src packages 'apps/ios/**/*.swift' apps/shared/OpenClawKit/Sources
+
+      - name: Verify shared Apple gateway retry decisions
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        timeout-minutes: 16
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
+          log="$RUNNER_TEMP/apple-retry-tests.log"
+          if ! swift test --package-path apps/shared/OpenClawKit --filter 'GatewayErrorsTests|GatewayNodeSessionTests/.*token.*' > "$log" 2>&1; then
+            grep -Ei 'error:|fatal:|failed|issue recorded' "$log" | cut -c1-250 | tail -20 || true
+            exit 1
+          fi
+          grep -Fi 'shared token rejection pauses' "$log" | grep -i 'passed'
+          grep -Fi 'token mismatch retries stored' "$log" | grep -i 'passed'
+          grep -Ei 'Test run with .*tests?.*passed' "$log"
+          echo "APPLE_RETRY_TESTS=PASS"
+      - name: Verify iOS operator and node refusal ordering
+        if: ${{ !cancelled() && env.OPENCLAW_E2E_APP != '' }}
+        timeout-minutes: 22
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
+          log="$RUNNER_TEMP/ios-retry-tests.log"
+          result="$RUNNER_TEMP/RetryOrder.xcresult"
+          cd apps/ios
+          if ! xcodebuild -project OpenClaw.xcodeproj -scheme OpenClaw -configuration Debug \
+            -destination "platform=iOS Simulator,id=$SIM_ID" -parallel-testing-enabled NO \
+            -only-testing:OpenClawTests/GatewayReconnectErrorRetentionTests \
+            -resultBundlePath "$result" test > "$log" 2>&1; then
+            grep -Ei 'error:|fatal:|failed|issue recorded' "$log" | cut -c1-250 | tail -20 || true
+            exit 1
+          fi
+          xcrun xcresulttool get test-results summary --path "$result" | python3 -c '
+          import json,sys
+          r=json.load(sys.stdin)
+          print("IOS_ORDER_TESTS_PASSED=" + str(r["passedTests"]))
+          assert r["passedTests"] >= 3 and not r["failedTests"] and not r["skippedTests"]'
+          git diff --exit-code --quiet HEAD -- Sources Tests
+          echo "IOS_RETRY_ORDER=PASS"

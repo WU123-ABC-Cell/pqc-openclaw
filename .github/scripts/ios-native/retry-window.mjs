@@ -6,7 +6,8 @@ import { setTimeout as delay } from "node:timers/promises";
 
 export function retryWindow() {
   const samples = { node: [], operator: [] };
-  const duration = 40000;
+  // Cover two watchdog intervals with the app still running, before correction.
+  const duration = 65000;
   let identity;
   let started;
   return {
@@ -22,10 +23,9 @@ export function retryWindow() {
       const now = performance.now();
       started ??= now;
       const elapsed = now - started;
-      if (elapsed < duration) {
-        samples[device.role].push({ ms: Math.round(elapsed), rejected: false });
-        return samples[device.role].at(-1);
-      }
+      assert(elapsed < duration, "late-wrong-token-retry");
+      samples[device.role].push({ ms: Math.round(elapsed), rejected: false });
+      return samples[device.role].at(-1);
     },
     async finish() {
       assert(identity && started !== undefined, "no-retry-baseline");
@@ -44,6 +44,8 @@ export function retryWindow() {
         writeSync(3, prefix + "_REJECTIONS=" + rows.length + "\n");
       }
       writeSync(3, "IOS_RETRY_WINDOW_MS=" + duration + "\n");
+      assert(samples.node.length === 1 && samples.operator.length === 1, "repeated-wrong-token");
+      writeSync(3, "IOS_RETRY_PAUSED_BOTH_ROLES=PASS\n");
     },
   };
 }
