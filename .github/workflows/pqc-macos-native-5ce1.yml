@@ -1,4 +1,4 @@
-name: PQC macOS native identity (304f792592)
+name: PQC macOS native identity and retry (eec880cc76)
 on:
   push:
     branches: [review/macos-native-5ce1e1be7c]
@@ -7,7 +7,7 @@ permissions:
   contents: read
 
 env:
-  PRODUCT_SHA: 304f7925928a3a137ca383d31dc21e59470e80a3
+  PRODUCT_SHA: eec880cc76046275f5277f2f05964fe64dfde61a
 
 jobs:
   identity:
@@ -58,6 +58,27 @@ jobs:
           grep -Eq 'Test run with 44 tests( in 3 suites)? passed' "$log"
           if grep -Eq 'Test .* skipped|Suite .* skipped' "$log"; then exit 1; fi
           echo "SWIFT_IDENTITY_SUITES_44=PASS"
+      - name: Check macOS gateway channel token retry and credential isolation
+        if: ${{ !cancelled() && steps.preflight.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          umask 077
+          fixture=validation/.github/scripts/macos-native
+          source=apps/macos/Tests/OpenClawIPCTests
+          for file in GatewayWebSocketTestSupport.swift GatewayChannelDeviceTokenRetryTests.swift; do
+            cp "$source/$file" "$fixture/Tests/$file"
+            cmp "$source/$file" "$fixture/Tests/$file"
+          done
+          git diff --exit-code --quiet HEAD -- "$source" apps/shared/OpenClawKit/Sources
+          log="$RUNNER_TEMP/macos-retry.log"
+          result=0
+          swift test --package-path "$fixture" --no-parallel \
+            --filter 'GatewayRetryOwnershipTests|GatewayChannelDeviceTokenRetryTests' > "$log" 2>&1 || result=$?
+          grep -E 'Build complete!|Suite .* (passed|failed)|Test run with [0-9]+ tests?|Test .* (passed|failed) after|error: ' "$log" | cut -c1-240 | head -40 || true
+          test "$result" = 0
+          grep -Eq 'Test run with 4 tests( in 2 suites)? passed' "$log"
+          if grep -Eq 'Test .* skipped|Suite .* skipped' "$log"; then exit 1; fi
+          echo "MACOS_GATEWAY_RETRY_TESTS_4=PASS"
       - name: Build separate persistence probe against the pinned library
         id: probe
         if: ${{ !cancelled() && steps.preflight.outcome == 'success' }}

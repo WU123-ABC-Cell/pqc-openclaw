@@ -11,4 +11,8 @@ let package = Package(
             name: "IdentityProof",
             dependencies: [.product(name: "OpenClawKit", package: "OpenClawKit")],
             path: "Sources"),
+        .testTarget(
+            name: "GatewayRetryTests",
+            dependencies: [.product(name: "OpenClawKit", package: "OpenClawKit")],
+            path: "Tests"),
     ])
