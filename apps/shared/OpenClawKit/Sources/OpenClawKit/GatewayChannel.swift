@@ -333,7 +333,9 @@ public actor GatewayChannelActor {
             if self.connectionGeneration == connectionGeneration, let authError = error as? GatewayConnectAuthError {
                 self.reconnectPausedForAuthFailure = authError.isNonRecoverable
             }
-            self.connectFailureBackoff.record(error: error, pendingDeviceTokenRetry: self.pendingDeviceTokenRetry != nil)
+            self.connectFailureBackoff.record(
+                error: error,
+                pendingDeviceTokenRetry: self.pendingDeviceTokenRetry != nil)
             await self.transitionToDisconnected(
                 reason: "connect failed: \(wrapped.localizedDescription)",
                 error: wrapped,
