@@ -33,7 +33,15 @@ struct GatewayRetryOwnershipTests {
         try await self.exercise(removeBeforeRetry: false)
     }
 
-    private func exercise(removeBeforeRetry: Bool) async throws {
+    @Test func delayedRejectionPreservesRotatedCredential() async throws {
+        try await self.exercise(removeBeforeRetry: false, rotate: true)
+    }
+
+    @Test func unscopedRejectionPreservesGatewayCredentials() async throws {
+        try await self.exercise(removeBeforeRetry: false, owner: nil)
+    }
+
+    private func exercise(removeBeforeRetry: Bool, owner: String? = "A", rotate: Bool = false) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -44,6 +52,10 @@ struct GatewayRetryOwnershipTests {
                 _ = DeviceAuthStore.storeToken(
                     deviceId: id, role: role, token: "temporary-\(route)-\(role)", gatewayID: route)
             }
+            if owner == nil {
+                try #require(DeviceAuthStore.storeTokenPersisted(
+                    deviceId: id, role: "operator", token: "temporary-A-operator"))
+            }
             let recorder = ConnectRecorder()
             let session = GatewayTestWebSocketSession {
                 GatewayTestWebSocketTask(sendHook: { _, message, _ in
@@ -53,9 +65,15 @@ struct GatewayRetryOwnershipTests {
                         return .data(GatewayWebSocketTestSupport.connectChallengeData())
                     }
                     let request = try #require(task.snapshotConnectRequestID())
+                    let detail = await recorder.responseCode()
+                    if rotate && detail == "AUTH_DEVICE_TOKEN_MISMATCH" {
+                        // Another connection saved a replacement after this retry was sent.
+                        try #require(DeviceAuthStore.storeTokenPersisted(
+                            deviceId: id, role: "operator", token: "replacement", gatewayID: owner))
+                    }
                     return .data(GatewayWebSocketTestSupport.connectAuthFailureData(
                         id: request,
-                        detailCode: await recorder.responseCode(),
+                        detailCode: detail,
                         canRetryWithDeviceToken: true))
                 })
             }
@@ -66,7 +84,7 @@ struct GatewayRetryOwnershipTests {
                 connectOptions: GatewayConnectOptions(
                     role: "operator", scopes: ["operator.read"], caps: [], commands: [], permissions: [:],
                     clientId: "openclaw-macos", clientMode: "ui", clientDisplayName: "Test",
-                    deviceAuthGatewayID: "A"))
+                    deviceAuthGatewayID: owner))
             do {
                 try await channel.connect()
                 Issue.record("expected initial mismatch")
@@ -89,7 +107,12 @@ struct GatewayRetryOwnershipTests {
             let last = try #require(session.latestTask())
             #expect(session.snapshotMakeCount() == 2)
             #expect(last.snapshotSendCount() == (removeBeforeRetry ? 0 : 1))
-            #expect(DeviceAuthStore.loadToken(deviceId: id, role: "operator", gatewayID: "A") == nil)
+            let expected: String? = rotate ? "replacement" : nil
+            #expect(DeviceAuthStore.loadToken(deviceId: id, role: "operator", gatewayID: owner)?.token == expected)
+            if owner == nil {
+                #expect(DeviceAuthStore.loadToken(
+                    deviceId: id, role: "operator", gatewayID: "A")?.token == "temporary-A-operator")
+            }
             #expect(DeviceAuthStore.loadToken(deviceId: id, role: "node", gatewayID: "A")?.token == "temporary-A-node")
             #expect(DeviceAuthStore.loadToken(deviceId: id, role: "operator", gatewayID: "B")?.token == "temporary-B-operator")
             #expect(DeviceIdentityStore.loadOrCreate().deviceId == id)
