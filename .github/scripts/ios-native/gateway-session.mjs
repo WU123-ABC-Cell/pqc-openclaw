@@ -344,15 +344,38 @@ export async function withGateway(run, mark, scenario = "none") {
           );
           mark("NODE_ROLE_APPROVED");
           const original = result;
+          const approvedSession = async () => {
+            const session = await proof.promise;
+            assert(
+              !session.requestId &&
+                session.method &&
+                session.id === original.id &&
+                session.publicKey === original.publicKey,
+              "approved-retry",
+            );
+            return session;
+          };
+          if (recovery) {
+            // Discard all pre-approval connections. No second tap or restart
+            // may supply either grant for this phase.
+            nextPhase(auth.token);
+            mark("WAITING_FOR_LIVE_APPROVAL_RESUME");
+            const timer = setTimeout(() => fail("live-resume-timeout"), 180000);
+            try {
+              const live = await approvedSession();
+              mark(
+                live.method === "node.pending.pull" ? "LIVE_PENDING_PULL" : "LIVE_FEATURES_UPDATE",
+              );
+              mark("LIVE_APPROVED_BOTH_ROLES");
+            } finally {
+              clearTimeout(timer);
+            }
+          }
           // A retry arriving during UI teardown must not prove a relaunch.
-          await restart(() => nextPhase(auth.token));
-          result = await proof.promise;
-          assert(
-            !result.requestId &&
-              result.id === original.id &&
-              result.publicKey === original.publicKey,
-            "approved-retry",
-          );
+          await restart(() => nextPhase(auth.token), original);
+          result = await approvedSession();
+        } else if (recovery) {
+          throw new Error("approval-path-not-exercised");
         }
         const paired = await getPairedDevice(result.id);
         if (expected.reject) {

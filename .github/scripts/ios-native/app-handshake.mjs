@@ -128,10 +128,8 @@ async function launch(port, waitForProof, token) {
       return stdout.trim();
     };
     const initialProcess = recovery ? await processIdentity() : undefined;
-    let provedLiveCorrection = false;
     const verifyLiveCorrection = async () => {
       assert((await processIdentity()) === initialProcess, "correction-restarted-app");
-      provedLiveCorrection = true;
       mark("CORRECTED_IN_ORIGINAL_PROCESS");
     };
     stage = "handshake";
@@ -265,11 +263,22 @@ async function launch(port, waitForProof, token) {
     }
     const proof = await Promise.race([
       uiFailure.promise,
-      waitForProof(async (beginRelaunch) => {
+      waitForProof(async (beginRelaunch, original) => {
         if (recovery) {
+          stage = "live-confirmation";
           await verifyLiveCorrection();
-          // Let the tap settle before relaunching for the approved node role.
-          await Promise.race([confirmation, delay(15000)]);
+          checkDatabase(database, original);
+          assert(inode(database) === dbInode && inode(binary) === appInode, "live-install");
+          for (let n = 0; n < 240 && !logText().includes(connected); n++) {
+            await delay(250);
+          }
+          assert(logText().includes(connected), "live-client-log");
+          mark("LIVE_CLIENT_AND_DATABASE");
+          assert(confirmation, "ui-not-started");
+          const error = await confirmation;
+          if (error) {
+            throw error;
+          }
           stage = "approved-relaunch";
         }
         await sim("terminate", [bundle]);
@@ -292,9 +301,6 @@ async function launch(port, waitForProof, token) {
       }
       throw error;
     });
-    if (recovery && !provedLiveCorrection) {
-      await verifyLiveCorrection();
-    }
     stage = "app-confirmation";
     const expectedLog = proof.rejected ? "] gateway connect error:" : connected;
     for (let n = 0; n < 240 && !logText().includes(expectedLog); n++) {
@@ -322,12 +328,6 @@ async function launch(port, waitForProof, token) {
         "installation-changed",
       );
       mark("SAME_INSTALL_AND_DATABASE");
-      stage = "ui-confirmation";
-      assert(confirmation, "ui-not-started");
-      const error = await confirmation;
-      if (error) {
-        throw error;
-      }
     }
     mark("APP_SQLITE_MATCH");
   } finally {
