@@ -110,6 +110,26 @@ public enum DeviceAuthStore {
         return (entry, persisted)
     }
 
+    /// A delayed rejection must not clear a replacement or another gateway's credential.
+    /// Unlike an explicit reset, a nil gateway ID addresses only the legacy row.
+    static func clearRejectedToken(
+        deviceId: String,
+        role: String,
+        gatewayID: String?,
+        profile: GatewayDeviceIdentityProfile,
+        rejectedToken: String)
+    {
+        guard let key = self.tokenKey(role: role, gatewayID: gatewayID) else { return }
+        try? self.withStore(profile: profile) { database in
+            let statement = try database.prepare(
+                "DELETE FROM device_auth_tokens WHERE device_id = ? AND role = ? AND token = ?")
+            try statement.bindText(deviceId, at: 1)
+            try statement.bindText(key, at: 2)
+            try statement.bindText(rejectedToken, at: 3)
+            _ = try statement.step()
+        }
+    }
+
     public static func clearToken(
         deviceId: String,
         role: String,

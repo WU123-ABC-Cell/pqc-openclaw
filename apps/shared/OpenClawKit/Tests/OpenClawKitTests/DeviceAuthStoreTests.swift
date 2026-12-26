@@ -254,6 +254,40 @@ struct DeviceAuthStoreTests {
     }
 
     @Test(.stateDirectoryIsolated)
+    func `late rejection clears only the submitted device token`() {
+        let deviceID = "retry-owner"
+        let role = "operator"
+        for owner in [nil, "gateway-a", "gateway-b"] {
+            #expect(DeviceAuthStore.storeTokenPersisted(deviceId: deviceID, role: role, token: "old", gatewayID: owner))
+        }
+        #expect(DeviceAuthStore.storeTokenPersisted(deviceId: "other", role: role, token: "old"))
+        #expect(DeviceAuthStore.storeTokenPersisted(deviceId: deviceID, role: "node", token: "old"))
+
+        func reject(_ owner: String?, _ token: String) {
+            DeviceAuthStore.clearRejectedToken(
+                deviceId: deviceID,
+                role: role,
+                gatewayID: owner,
+                profile: .primary,
+                rejectedToken: token)
+        }
+
+        reject(nil, "old")
+        #expect(DeviceAuthStore.loadToken(deviceId: deviceID, role: role) == nil)
+        #expect(DeviceAuthStore.loadToken(deviceId: "other", role: role)?.token == "old")
+        #expect(DeviceAuthStore.loadToken(deviceId: deviceID, role: "node")?.token == "old")
+        #expect(DeviceAuthStore.loadToken(deviceId: deviceID, role: role, gatewayID: "gateway-a")?.token == "old")
+
+        #expect(DeviceAuthStore.storeTokenPersisted(
+            deviceId: deviceID, role: role, token: "new", gatewayID: "gateway-a"))
+        reject("gateway-a", "old")
+        #expect(DeviceAuthStore.loadToken(deviceId: deviceID, role: role, gatewayID: "gateway-a")?.token == "new")
+        reject("gateway-a", "new")
+        #expect(DeviceAuthStore.loadToken(deviceId: deviceID, role: role, gatewayID: "gateway-a") == nil)
+        #expect(DeviceAuthStore.loadToken(deviceId: deviceID, role: role, gatewayID: "gateway-b")?.token == "old")
+    }
+
+    @Test(.stateDirectoryIsolated)
     func `clear token distinguishes one scope from every scope`() {
         let deviceID = "clear-device"
         _ = DeviceAuthStore.storeToken(deviceId: deviceID, role: "node", token: "unscoped")

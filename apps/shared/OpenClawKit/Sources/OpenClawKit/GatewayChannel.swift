@@ -1246,15 +1246,15 @@ extension GatewayChannelActor {
             self.backoffMs = min(self.backoffMs, 250)
             rejection.deviceTokenRetryPending = true
         } else if rejection.detail == .authDeviceTokenMismatch,
-                  selectedAuth.authDeviceToken != nil,
+                  let rejectedToken = selectedAuth.authDeviceToken,
                   let identity
         {
-            // Only a rejected retry invalidates the stored credential for this role.
-            DeviceAuthStore.clearToken(
+            DeviceAuthStore.clearRejectedToken(
                 deviceId: identity.deviceId,
                 role: options.role,
                 gatewayID: options.deviceAuthGatewayID,
-                profile: options.deviceIdentityProfile)
+                profile: options.deviceIdentityProfile,
+                rejectedToken: rejectedToken)
         }
         return rejection
     }
