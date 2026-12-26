@@ -7,6 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { withGateway } from "./gateway-session.mjs";
+import { classifyUIFailure } from "./ui-diagnostics.mjs";
 
 const exec = promisify(execFile);
 const udid = process.env.SIM_ID;
@@ -251,16 +252,20 @@ async function launch(port, waitForProof, token) {
         }
       } catch (error) {
         const output = String(error.stdout) + String(error.stderr);
-        for (const code of [
-          "unexpected-system-prompt",
-          "no-enabled-connect-button",
-          "no-enabled-reconnect-button",
-          "product-not-in-foreground",
-        ]) {
-          if (output.includes(code)) {
-            throw new Error(code, { cause: error });
-          }
+        let failureSummary;
+        try {
+          const result = await exec(
+            "xcrun",
+            ["xcresulttool", "get", "test-results", "summary", "--path", resultBundle],
+            { timeout: 30000 },
+          );
+          failureSummary = JSON.parse(result.stdout);
+        } catch {
+          // A launch failure may not produce a result bundle. Preserve the original failure.
         }
+        const { reason, execution } = classifyUIFailure(output, failureSummary);
+        writeSync(3, prefix + "UI_EXECUTION=" + execution + "\n");
+        writeSync(3, prefix + "UI_DIAGNOSIS=" + reason + "\n");
         const code = error.killed
           ? "timeout"
           : Number.isInteger(error.code)
