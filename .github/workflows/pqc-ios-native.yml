@@ -1,4 +1,4 @@
-name: PQC iOS 26 native acceptance (2edb9df0a1)
+name: PQC iOS 26 native acceptance (eec880cc76)
 on:
   push:
     branches: [review/ios-native-304f792592]
@@ -7,7 +7,7 @@ permissions:
   contents: read
 
 env:
-  PRODUCT_SHA: 2edb9df0a17f203134eeed446e04a4da95eabe41
+  PRODUCT_SHA: eec880cc76046275f5277f2f05964fe64dfde61a
 
 jobs:
   ios:
