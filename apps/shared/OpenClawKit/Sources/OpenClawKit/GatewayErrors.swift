@@ -45,6 +45,9 @@ public struct GatewayConnectAuthError: LocalizedError, Sendable {
     public let detailCodeRaw: String?
     public let recommendedNextStepRaw: String?
     public let canRetryWithDeviceToken: Bool
+    // The gateway cannot see this role's local credentials or transport trust.
+    // Only a retry reserved by this channel may keep a token mismatch active.
+    var deviceTokenRetryPending = false
     public let requestId: String?
     public let detailsReason: String?
     public let ownerRaw: String?
@@ -175,7 +178,10 @@ public struct GatewayConnectAuthError: LocalizedError, Sendable {
 
     public var isNonRecoverable: Bool {
         switch self.detail {
-        case .authTokenMissing,
+        case .authTokenMismatch:
+            !self.deviceTokenRetryPending
+        case .authDeviceTokenMismatch,
+             .authTokenMissing,
              .authBootstrapTokenInvalid,
              .authTokenNotConfigured,
              .authPasswordMissing,

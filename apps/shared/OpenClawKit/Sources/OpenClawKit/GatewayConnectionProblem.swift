@@ -390,14 +390,14 @@ public enum GatewayConnectionProblemMapper {
                     message: authError.userMessageOverride
                         ?? "The token on this device does not match the gateway token.",
                     actionLabel: authError.actionLabel
-                        ?? (authError.canRetryWithDeviceToken ? "Retry once" : "Update gateway token"),
+                        ?? (authError.deviceTokenRetryPending ? "Retry once" : "Update gateway token"),
                     actionCommand: authError.actionCommand,
                     docsURL: self.docsURL(
                         authError.docsURLString,
                         fallback: "https://docs.openclaw.ai/gateway/authentication"),
                     requestId: authError.requestId,
-                    retryable: authError.canRetryWithDeviceToken,
-                    pauseReconnect: !authError.canRetryWithDeviceToken),
+                    retryable: authError.deviceTokenRetryPending,
+                    pauseReconnect: !authError.deviceTokenRetryPending),
                 authError: authError)
         case .authTokenNotConfigured:
             self.problem(
@@ -957,7 +957,9 @@ extension GatewayConnectionProblemMapper {
         authError: GatewayConnectAuthError)
         -> GatewayConnectionProblem
     {
-        GatewayConnectionProblem(
+        // Remote hints cannot enable a retry for credentials this channel cannot use.
+        let localRetryPolicy = authError.detail == .authTokenMismatch || authError.detail == .authDeviceTokenMismatch
+        return GatewayConnectionProblem(
             kind: defaults.kind,
             owner: authError.ownerRaw.flatMap(self.owner(from:)) ?? defaults.owner,
             title: defaults.title,
@@ -976,8 +978,9 @@ extension GatewayConnectionProblemMapper {
             actionCommand: defaults.actionCommand,
             docsURL: defaults.docsURL,
             requestId: defaults.requestId,
-            retryable: authError.retryableOverride ?? defaults.retryable,
-            pauseReconnect: authError.pauseReconnectOverride ?? defaults.pauseReconnect,
+            retryable: localRetryPolicy ? defaults.retryable : (authError.retryableOverride ?? defaults.retryable),
+            pauseReconnect: localRetryPolicy
+                ? defaults.pauseReconnect : (authError.pauseReconnectOverride ?? defaults.pauseReconnect),
             technicalDetails: self.technicalDetails(for: authError))
     }
 

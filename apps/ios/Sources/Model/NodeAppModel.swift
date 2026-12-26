@@ -5054,9 +5054,11 @@ extension NodeAppModel {
         error: Error)
     {
         if let nextProblem {
-            if nextProblem == self.operatorGatewayProblem {
-                // A node cancellation may echo an active operator approval failure. Keep its
-                // control state owner-specific so resolving operator approval clears it cleanly.
+            if nextProblem == self.operatorGatewayProblem,
+               GatewayConnectionProblemMapper.map(error: error)?.kind == .websocketCancelled
+            {
+                // Preserve only cancellation echoes. A matching refusal from the node
+                // owns its own pause even if the operator reported it first.
                 self.lastGatewayProblem = nextProblem
                 self.gatewayStatusText = nextProblem.statusText
             } else {

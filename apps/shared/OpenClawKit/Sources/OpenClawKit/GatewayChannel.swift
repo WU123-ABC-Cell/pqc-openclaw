@@ -58,7 +58,7 @@ public actor GatewayChannelActor {
     private var watchdogTask: Task<Void, Never>?
     private var tickTask: Task<Void, Never>?
     private var keepaliveTask: Task<Void, Never>?
-    private var pendingDeviceTokenRetry = false
+    private var pendingDeviceTokenRetry: GatewayConnectAuthError?
     private var deviceTokenRetryBudgetUsed = false
     private var issuedDeviceAuthRoles = Set<String>()
     private var reconnectPausedForAuthFailure = false
@@ -168,8 +168,7 @@ public actor GatewayChannelActor {
             do {
                 try await self.connect()
             } catch {
-                if self.shouldPauseReconnectAfterAuthFailure(error) {
-                    self.reconnectPausedForAuthFailure = true
+                if self.reconnectPausedForAuthFailure {
                     let failure = error.localizedDescription
                     self.logger.error(
                         """
@@ -329,7 +328,12 @@ public actor GatewayChannelActor {
             } else {
                 self.wrap(error, context: "connect to gateway @ \(self.url.absoluteString)")
             }
-            self.connectFailureBackoff.record(error: error, pendingDeviceTokenRetry: self.pendingDeviceTokenRetry)
+            // An owner-initiated connect can fail before either background loop runs.
+            // Publish the pause before disconnect callbacks can schedule more work.
+            if self.connectionGeneration == connectionGeneration, let authError = error as? GatewayConnectAuthError {
+                self.reconnectPausedForAuthFailure = authError.isNonRecoverable
+            }
+            self.connectFailureBackoff.record(error: error, pendingDeviceTokenRetry: self.pendingDeviceTokenRetry != nil)
             await self.transitionToDisconnected(
                 reason: "connect failed: \(wrapped.localizedDescription)",
                 error: wrapped,
@@ -441,6 +445,11 @@ public actor GatewayChannelActor {
             deviceIdentityProfile: deviceIdentityProfile,
             deviceId: identity?.deviceId,
             requestedScopes: requestedScopes)
+        if let rejection = self.pendingDeviceTokenRetry {
+            self.pendingDeviceTokenRetry = nil
+            // A removed credential must not turn a queued retry into another shared-token attempt.
+            guard selectedAuth.authDeviceToken != nil else { throw rejection }
+        }
         let scopes = self.resolveConnectScopes(
             role: role,
             requestedScopes: requestedScopes,
@@ -529,21 +538,24 @@ public actor GatewayChannelActor {
                 // Only a token persisted from this endpoint may unlock stored auth for its role.
                 self.connectOptions?.allowStoredDeviceAuth = true
             }
-            self.pendingDeviceTokenRetry = false
+            self.pendingDeviceTokenRetry = nil
             self.deviceTokenRetryBudgetUsed = false
             return outcome.hello
         } catch {
             try self.ensureCurrentConnectAttempt(attemptID, task: task)
             try self.requireCurrentConnection(connectionGeneration)
-            let shouldRetryWithDeviceToken = self.shouldRetryWithStoredDeviceToken(
-                error: error,
-                explicitGatewayToken: self.token?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
-                storedToken: selectedAuth.storedToken,
-                attemptedDeviceTokenRetry: selectedAuth.authDeviceToken != nil)
-            if shouldRetryWithDeviceToken {
-                self.pendingDeviceTokenRetry = true
+            if var rejection = error as? GatewayConnectAuthError,
+               rejection.detail == .authTokenMismatch,
+               selectedAuth.canRetryWithStoredDeviceToken,
+               !self.deviceTokenRetryBudgetUsed,
+               rejection.pauseReconnectOverride != true,
+               rejection.retryableOverride != false
+            {
+                self.pendingDeviceTokenRetry = rejection
                 self.deviceTokenRetryBudgetUsed = true
                 self.backoffMs = min(self.backoffMs, 250)
+                rejection.deviceTokenRetryPending = true
+                throw rejection
             } else if selectedAuth.authDeviceToken != nil,
                       let identity,
                       self.shouldClearStoredDeviceTokenAfterRetry(error)
@@ -578,11 +590,6 @@ extension GatewayChannelActor {
         connectionGeneration: UInt64,
         to params: inout [String: ProtoAnyCodable])
     {
-        if self.pendingDeviceTokenRetry,
-           selectedAuth.authDeviceToken != nil || selectedAuth.suppressedDeviceTokenRetry
-        {
-            self.pendingDeviceTokenRetry = false
-        }
         self.lastAuthSource = selectedAuth.authSource
         let authBinding = selectedAuth.makeAuthBinding(key: self.authBindingKey, deviceId: deviceId)
         self.lastAuthBinding = (connectionGeneration, authBinding)
@@ -628,15 +635,12 @@ extension GatewayChannelActor {
             requestedScopes: requestedScopes,
             storedToken: storedToken,
             storedScopes: storedScopes)
-        let suppressedDeviceTokenRetry =
-            includeDeviceIdentity && self.pendingDeviceTokenRetry &&
-            requestedScopesExceedStoredToken && storedToken != nil && explicitToken != nil
-        // Scope upgrades must be judged from the requested scopes. A stale
-        // device-token retry carries the old grant and is rejected before pairing repair.
-        let shouldUseDeviceRetryToken =
-            includeDeviceIdentity && self.pendingDeviceTokenRetry &&
+        // A scope upgrade cannot reuse an older grant. Check eligibility both
+        // when scheduling the single retry and when reading the credentials again.
+        let canRetryWithStoredDeviceToken =
             !requestedScopesExceedStoredToken && storedToken != nil && explicitToken != nil &&
             self.isTrustedDeviceRetryEndpoint()
+        let shouldUseDeviceRetryToken = self.pendingDeviceTokenRetry != nil && canRetryWithStoredDeviceToken
         let authToken =
             explicitToken ??
             // A freshly scanned setup code should force the bootstrap pairing path instead of
@@ -664,10 +668,9 @@ extension GatewayChannelActor {
             authDeviceToken: authDeviceToken,
             authPassword: explicitPassword,
             signatureToken: authToken ?? authBootstrapToken,
-            storedToken: storedToken,
+            canRetryWithStoredDeviceToken: canRetryWithStoredDeviceToken,
             storedScopes: storedEntry?.scopes,
-            authSource: authSource,
-            suppressedDeviceTokenRetry: suppressedDeviceTokenRetry)
+            authSource: authSource)
     }
 
     nonisolated static func _test_requestedScopesExceedStoredToken(
@@ -1233,8 +1236,7 @@ extension GatewayChannelActor {
         do {
             try await self.connect()
         } catch {
-            if self.shouldPauseReconnectAfterAuthFailure(error) {
-                self.reconnectPausedForAuthFailure = true
+            if self.reconnectPausedForAuthFailure {
                 let failure = error.localizedDescription
                 self.logger.error(
                     "gateway reconnect paused for non-recoverable auth failure \(failure, privacy: .public)")
@@ -1245,46 +1247,6 @@ extension GatewayChannelActor {
             // connect() transfers retry ownership to the generation that failed.
             // This task must not start a second backoff loop for the same socket.
         }
-    }
-
-    private func shouldRetryWithStoredDeviceToken(
-        error: Error,
-        explicitGatewayToken: String?,
-        storedToken: String?,
-        attemptedDeviceTokenRetry: Bool) -> Bool
-    {
-        if self.deviceTokenRetryBudgetUsed {
-            return false
-        }
-        if attemptedDeviceTokenRetry {
-            return false
-        }
-        guard explicitGatewayToken != nil, storedToken != nil else {
-            return false
-        }
-        guard self.isTrustedDeviceRetryEndpoint() else {
-            return false
-        }
-        guard let authError = error as? GatewayConnectAuthError else {
-            return false
-        }
-        return authError.canRetryWithDeviceToken ||
-            authError.detail == .authTokenMismatch
-    }
-
-    private func shouldPauseReconnectAfterAuthFailure(_ error: Error) -> Bool {
-        guard let authError = error as? GatewayConnectAuthError else {
-            return false
-        }
-        if authError.isNonRecoverable {
-            return true
-        }
-        if authError.detail == .authTokenMismatch,
-           self.deviceTokenRetryBudgetUsed, !self.pendingDeviceTokenRetry
-        {
-            return true
-        }
-        return false
     }
 
     private func shouldClearStoredDeviceTokenAfterRetry(_ error: Error) -> Bool {

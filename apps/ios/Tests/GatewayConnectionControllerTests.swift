@@ -195,6 +195,35 @@ private func waitUntil(
         #expect(mapped?.pauseReconnect == false)
     }
 
+    @Test(arguments: [true, false])
+    @MainActor func `matching token refusals pause until a fresh connect`(operatorFirst: Bool) throws {
+        let appModel = NodeAppModel()
+        defer { appModel.disconnectGateway() }
+        let rejection = GatewayConnectAuthError(
+            message: "token mismatch",
+            detailCodeRaw: GatewayConnectAuthDetailCode.authTokenMismatch.rawValue,
+            canRetryWithDeviceToken: true)
+        let problem = try #require(GatewayConnectionProblemMapper.map(error: rejection))
+        #expect(problem.pauseReconnect)
+        #expect(!problem.retryable)
+        if operatorFirst {
+            appModel.applyOperatorGatewayConnectionProblem(problem)
+        }
+        let applied = appModel._test_applyNodeGatewayConnectionError(rejection)
+        if !operatorFirst {
+            appModel.applyOperatorGatewayConnectionProblem(problem)
+        }
+        #expect(applied == problem)
+        #expect(!appModel.gatewayAutoReconnectEnabled)
+        #expect(!appModel.gatewayPairingPaused)
+
+        appModel.prepareForGatewayConnect(
+            stableID: "manual|gateway.example.com|443",
+            preservingGatewayProblem: true)
+        #expect(appModel.gatewayAutoReconnectEnabled)
+        #expect(appModel.lastGatewayProblem == problem)
+    }
+
     @Test @MainActor func `active operator problem survives node cancellation`() {
         let appModel = NodeAppModel()
         defer { appModel.disconnectGateway() }

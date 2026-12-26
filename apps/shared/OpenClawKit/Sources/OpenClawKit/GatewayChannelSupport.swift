@@ -103,10 +103,9 @@ extension GatewayChannelActor {
         let authDeviceToken: String?
         let authPassword: String?
         let signatureToken: String?
-        let storedToken: String?
+        let canRetryWithStoredDeviceToken: Bool
         let storedScopes: [String]?
         let authSource: GatewayAuthSource
-        let suppressedDeviceTokenRetry: Bool
     }
 }
 

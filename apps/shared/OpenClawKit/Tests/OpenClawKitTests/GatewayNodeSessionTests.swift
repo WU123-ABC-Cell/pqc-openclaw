@@ -3608,6 +3608,52 @@ struct GatewayNodeSessionTests {
     }
 
     @Test(.stateDirectoryIsolated)
+    func `shared token rejection pauses without a usable grant and accepts corrected credentials`() async throws {
+        let gateway = GatewayNodeSession()
+        let url = try testURL("ws://127.0.0.1:18789")
+        let identity = DeviceIdentityStore.loadOrCreate()
+        let options = operatorConnectOptions(scopes: ["operator.admin"], includeDeviceIdentity: true)
+        for scopes in [[], ["operator.read"]] {
+            if !scopes.isEmpty {
+                _ = DeviceAuthStore.storeToken(
+                    deviceId: identity.deviceId, role: "operator", token: "read-only", scopes: scopes)
+            }
+            let session = FakeGatewayWebSocketSession(connectError: [
+                "code": "INVALID_REQUEST",
+                "message": "token mismatch",
+                "details": [
+                    "code": "AUTH_TOKEN_MISMATCH",
+                    "canRetryWithDeviceToken": true,
+                    "pauseReconnect": false,
+                    "retryable": true,
+                ],
+            ])
+            do {
+                try await gateway.connectForTest(
+                    url, credentials: .init(token: "wrong"), options: options, session: session)
+                Issue.record("connect unexpectedly succeeded")
+            } catch let error as GatewayConnectAuthError {
+                #expect(error.canRetryWithDeviceToken)
+                #expect(error.isNonRecoverable)
+                let problem = try #require(GatewayConnectionProblemMapper.map(error: error))
+                #expect(problem.pauseReconnect)
+                #expect(!problem.retryable)
+                #expect(problem.actionLabel == "Update gateway token")
+            }
+            #expect(session.snapshotMakeCount() == 1)
+        }
+
+        let corrected = FakeGatewayWebSocketSession()
+        try await gateway.connectForTest(
+            url, credentials: .init(token: "corrected"), options: options, session: corrected)
+        let auth = try #require(corrected.latestTask()?.latestConnectAuth())
+        #expect(auth["token"] as? String == "corrected")
+        #expect(auth["deviceToken"] == nil)
+        #expect(DeviceIdentityStore.loadOrCreate().deviceId == identity.deviceId)
+        await gateway.disconnect()
+    }
+
+    @Test(.stateDirectoryIsolated)
     func `token mismatch retries stored device token only for trusted loopback hosts`() async throws {
         let identity = DeviceIdentityStore.loadOrCreate()
         _ = DeviceAuthStore.storeToken(
@@ -3625,12 +3671,12 @@ struct GatewayNodeSessionTests {
             ],
         ]
 
-        func retryAuth(for rawURL: String) async throws -> [String: Any] {
+        func retryAuth(for rawURL: String, trusted: Bool) async throws -> [String: Any] {
             let session = FakeGatewayWebSocketSession(connectError: connectError)
             let gateway = GatewayNodeSession()
             let url = try #require(URL(string: rawURL))
 
-            for _ in 0..<2 {
+            for attempt in 0..<2 {
                 do {
                     try await gateway.connectForTest(
                         url,
@@ -3640,6 +3686,11 @@ struct GatewayNodeSessionTests {
                     Issue.record("connect unexpectedly succeeded")
                 } catch let error as GatewayConnectAuthError {
                     #expect(error.detail == .authTokenMismatch)
+                    let pending = trusted && attempt == 0
+                    let problem = try #require(GatewayConnectionProblemMapper.map(error: error))
+                    #expect(error.isNonRecoverable == !pending)
+                    #expect(problem.pauseReconnect == !pending)
+                    #expect(problem.retryable == pending)
                 }
             }
 
@@ -3653,7 +3704,7 @@ struct GatewayNodeSessionTests {
             "ws://0.0.0.0:18789",
             "ws://[::]:18789",
         ] {
-            let retryAuth = try await retryAuth(for: rawURL)
+            let retryAuth = try await retryAuth(for: rawURL, trusted: false)
             #expect(retryAuth["token"] as? String == "shared-gateway-token")
             #expect(retryAuth["deviceToken"] == nil)
         }
@@ -3663,7 +3714,7 @@ struct GatewayNodeSessionTests {
             "ws://127.0.0.2:18789",
             "ws://[::1]:18789",
         ] {
-            let retryAuth = try await retryAuth(for: rawURL)
+            let retryAuth = try await retryAuth(for: rawURL, trusted: true)
             #expect(retryAuth["token"] as? String == "shared-gateway-token")
             #expect(retryAuth["deviceToken"] as? String == "stored-device-token")
         }
