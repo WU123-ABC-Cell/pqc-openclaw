@@ -344,8 +344,8 @@ export async function withGateway(run, mark, scenario = "none") {
           );
           mark("NODE_ROLE_APPROVED");
           const original = result;
-          nextPhase(auth.token);
-          await restart();
+          // A retry arriving during UI teardown must not prove a relaunch.
+          await restart(() => nextPhase(auth.token));
           result = await proof.promise;
           assert(
             !result.requestId &&

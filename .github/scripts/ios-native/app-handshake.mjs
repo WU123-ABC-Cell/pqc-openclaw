@@ -114,7 +114,7 @@ async function launch(port, waitForProof, token) {
     };
     await start();
     stage = "handshake";
-    const timeout = AbortSignal.timeout(recovery ? 1200000 : 240000);
+    const timeout = AbortSignal.timeout(recovery ? 2100000 : 240000);
     const logText = () => (existsSync(log) ? readFileSync(log, "utf8") : "");
     const attempt = "url=ws://127.0.0.1:" + port;
     const connected = "] gateway connected host=127.0.0.1 scheme=ws";
@@ -123,6 +123,8 @@ async function launch(port, waitForProof, token) {
     const binary = join(installed, "OpenClaw");
     const appInode = inode(binary);
     let dbInode;
+    let confirmation;
+    const uiFailure = Promise.withResolvers();
     const correct = async (previous, beginCorrection) => {
       stage = "rejection-check";
       const before = logText();
@@ -149,10 +151,21 @@ async function launch(port, waitForProof, token) {
         "openclaw-debug://gateway?host=127.0.0.1&port=" + port + "&tls=0&token=" + shared,
       ]);
       mark("SETUP_LINK_DELIVERED");
-      stage = "confirm-link";
+      stage = "await-corrected-session";
+      // Let the gateway handle a signed request while the UI runner is
+      // collecting results. A failed UI test still fails this acceptance.
+      confirmation = confirmLink().catch((error) => {
+        const reason = /^[a-z0-9-]{1,64}$/.test(error.message) ? error.message : "driver";
+        writeSync(3, prefix + "UI_FAILURE=" + reason + "\n");
+        const timer = setTimeout(() => uiFailure.reject(error), 30000);
+        timer.unref();
+        return error;
+      });
+    };
+    async function confirmLink() {
       const resultBundle = resolve(process.env.OPENCLAW_HOME, "Recovery.xcresult");
       try {
-        const { stdout, stderr } = await exec(
+        const run = exec(
           "xcodebuild",
           [
             "-project",
@@ -172,8 +185,29 @@ async function launch(port, waitForProof, token) {
             "-only-testing:RecoveryUITests/RecoveryUITests/testConfirmStagedLink",
             "test-without-building",
           ],
-          { timeout: 600000, maxBuffer: 16 * 1024 * 1024 },
+          {
+            timeout: 1200000,
+            maxBuffer: 16 * 1024 * 1024,
+            env: { ...process.env, NSUnbufferedIO: "YES" },
+          },
         );
+        const reported = new Set();
+        for (const stream of [run.child.stdout, run.child.stderr]) {
+          stream.on("data", (chunk) => {
+            const text = chunk.toString();
+            for (const [tag, marker] of [
+              ["Testing started", "XCTEST_STARTED"],
+              ["Test Suite", "XCTEST_SUITE"],
+              ["testConfirmStagedLink]' passed", "XCTEST_CASE_PASSED"],
+            ]) {
+              if (text.includes(tag) && !reported.has(marker)) {
+                reported.add(marker);
+                mark(marker);
+              }
+            }
+          });
+        }
+        const { stdout, stderr } = await run;
         mark("XCODEBUILD_EXIT_ZERO");
         if ((stdout + stderr).includes("** TEST EXECUTE SUCCEEDED **")) {
           mark("XCODE_TEST_EXECUTE_BANNER");
@@ -185,12 +219,16 @@ async function launch(port, waitForProof, token) {
             throw new Error(code, { cause: error });
           }
         }
-        const code = Number.isInteger(error.code) ? String(error.code) : "unknown";
+        const code = error.killed
+          ? "timeout"
+          : Number.isInteger(error.code)
+            ? String(error.code)
+            : "unknown";
         throw new Error("xcodebuild-exit-" + code, { cause: error });
       }
       // test-without-building can print a different banner than test.
       // Require one executed, passing test in this invocation's own result.
-      stage = "read-ui-result";
+      mark("UI_RESULT_READY");
       const { stdout: json } = await exec(
         "xcrun",
         ["xcresulttool", "get", "test-results", "summary", "--path", resultBundle],
@@ -206,11 +244,17 @@ async function launch(port, waitForProof, token) {
       );
       mark("ONE_UI_TEST_PASSED");
       mark("CONFIRM_LINK_UI_TEST");
-      stage = "recovery";
-    };
+    }
     const proof = await Promise.race([
-      waitForProof(async () => {
+      uiFailure.promise,
+      waitForProof(async (beginRelaunch) => {
+        if (recovery) {
+          // Let the tap settle before relaunching for the approved node role.
+          await Promise.race([confirmation, delay(15000)]);
+          stage = "approved-relaunch";
+        }
         await sim("terminate", [bundle]);
+        beginRelaunch();
         await start();
         mark("RELAUNCHED_AFTER_APPROVAL");
       }, correct),
@@ -230,13 +274,13 @@ async function launch(port, waitForProof, token) {
       throw error;
     });
     stage = "app-confirmation";
-    const confirmation = proof.rejected ? "] gateway connect error:" : connected;
-    for (let n = 0; n < 240 && !logText().includes(confirmation); n++) {
+    const expectedLog = proof.rejected ? "] gateway connect error:" : connected;
+    for (let n = 0; n < 240 && !logText().includes(expectedLog); n++) {
       await delay(250);
     }
     const text = logText();
     assert(
-      text.includes(attempt) && text.indexOf(confirmation) > text.indexOf(attempt),
+      text.includes(attempt) && text.indexOf(expectedLog) > text.indexOf(attempt),
       "client-log",
     );
     if (proof.rejected) {
@@ -256,6 +300,12 @@ async function launch(port, waitForProof, token) {
         "installation-changed",
       );
       mark("SAME_INSTALL_AND_DATABASE");
+      stage = "ui-confirmation";
+      assert(confirmation, "ui-not-started");
+      const error = await confirmation;
+      if (error) {
+        throw error;
+      }
     }
     mark("APP_SQLITE_MATCH");
   } finally {
