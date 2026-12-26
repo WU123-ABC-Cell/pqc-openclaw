@@ -150,6 +150,7 @@ async function launch(port, waitForProof, token) {
       ]);
       mark("SETUP_LINK_DELIVERED");
       stage = "confirm-link";
+      const resultBundle = resolve(process.env.OPENCLAW_HOME, "Recovery.xcresult");
       try {
         const { stdout, stderr } = await exec(
           "xcodebuild",
@@ -164,6 +165,8 @@ async function launch(port, waitForProof, token) {
             "platform=iOS Simulator,id=" + udid,
             "-derivedDataPath",
             resolve(process.argv[7]),
+            "-resultBundlePath",
+            resultBundle,
             "-parallel-testing-enabled",
             "NO",
             "-only-testing:RecoveryUITests/RecoveryUITests/testConfirmStagedLink",
@@ -171,7 +174,10 @@ async function launch(port, waitForProof, token) {
           ],
           { timeout: 600000, maxBuffer: 16 * 1024 * 1024 },
         );
-        assert((stdout + stderr).includes("** TEST SUCCEEDED **"), "ui-proof");
+        mark("XCODEBUILD_EXIT_ZERO");
+        if ((stdout + stderr).includes("** TEST EXECUTE SUCCEEDED **")) {
+          mark("XCODE_TEST_EXECUTE_BANNER");
+        }
       } catch (error) {
         const output = String(error.stdout) + String(error.stderr);
         for (const code of ["unexpected-system-prompt", "no-enabled-connect-button"]) {
@@ -179,8 +185,26 @@ async function launch(port, waitForProof, token) {
             throw new Error(code, { cause: error });
           }
         }
-        throw new Error("ui-test", { cause: error });
+        const code = Number.isInteger(error.code) ? String(error.code) : "unknown";
+        throw new Error("xcodebuild-exit-" + code, { cause: error });
       }
+      // test-without-building can print a different banner than test.
+      // Require one executed, passing test in this invocation's own result.
+      stage = "read-ui-result";
+      const { stdout: json } = await exec(
+        "xcrun",
+        ["xcresulttool", "get", "test-results", "summary", "--path", resultBundle],
+        { timeout: 90000 },
+      );
+      const summary = JSON.parse(json);
+      assert(
+        summary.passedTests === 1 &&
+          summary.failedTests === 0 &&
+          summary.skippedTests === 0 &&
+          summary.totalTestCount === 1,
+        "ui-result-counts",
+      );
+      mark("ONE_UI_TEST_PASSED");
       mark("CONFIRM_LINK_UI_TEST");
       stage = "recovery";
     };
