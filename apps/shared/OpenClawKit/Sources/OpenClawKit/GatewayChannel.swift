@@ -546,30 +546,7 @@ public actor GatewayChannelActor {
         } catch {
             try self.ensureCurrentConnectAttempt(attemptID, task: task)
             try self.requireCurrentConnection(connectionGeneration)
-            if var rejection = error as? GatewayConnectAuthError,
-               rejection.detail == .authTokenMismatch,
-               selectedAuth.canRetryWithStoredDeviceToken,
-               !self.deviceTokenRetryBudgetUsed,
-               rejection.pauseReconnectOverride != true,
-               rejection.retryableOverride != false
-            {
-                self.pendingDeviceTokenRetry = rejection
-                self.deviceTokenRetryBudgetUsed = true
-                self.backoffMs = min(self.backoffMs, 250)
-                rejection.deviceTokenRetryPending = true
-                throw rejection
-            } else if selectedAuth.authDeviceToken != nil,
-                      let identity,
-                      self.shouldClearStoredDeviceTokenAfterRetry(error)
-            {
-                // Retry failed with an explicit device-token mismatch; clear stale local token.
-                DeviceAuthStore.clearToken(
-                    deviceId: identity.deviceId,
-                    role: role,
-                    gatewayID: deviceAuthGatewayID,
-                    profile: deviceIdentityProfile)
-            }
-            throw error
+            throw self.handleConnectRejection(error, selectedAuth: selectedAuth, identity: identity, options: options)
         }
     }
 }
@@ -1251,11 +1228,35 @@ extension GatewayChannelActor {
         }
     }
 
-    private func shouldClearStoredDeviceTokenAfterRetry(_ error: Error) -> Bool {
-        guard let authError = error as? GatewayConnectAuthError else {
-            return false
+    private func handleConnectRejection(
+        _ error: Error,
+        selectedAuth: SelectedConnectAuth,
+        identity: DeviceIdentity?,
+        options: GatewayConnectOptions) -> Error
+    {
+        guard var rejection = error as? GatewayConnectAuthError else { return error }
+        if rejection.detail == .authTokenMismatch,
+           selectedAuth.canRetryWithStoredDeviceToken,
+           !self.deviceTokenRetryBudgetUsed,
+           rejection.pauseReconnectOverride != true,
+           rejection.retryableOverride != false
+        {
+            self.pendingDeviceTokenRetry = rejection
+            self.deviceTokenRetryBudgetUsed = true
+            self.backoffMs = min(self.backoffMs, 250)
+            rejection.deviceTokenRetryPending = true
+        } else if rejection.detail == .authDeviceTokenMismatch,
+                  selectedAuth.authDeviceToken != nil,
+                  let identity
+        {
+            // Only a rejected retry invalidates the stored credential for this role.
+            DeviceAuthStore.clearToken(
+                deviceId: identity.deviceId,
+                role: options.role,
+                gatewayID: options.deviceAuthGatewayID,
+                profile: options.deviceIdentityProfile)
         }
-        return authError.detail == .authDeviceTokenMismatch
+        return rejection
     }
 
     private func isTrustedDeviceRetryEndpoint() -> Bool {
