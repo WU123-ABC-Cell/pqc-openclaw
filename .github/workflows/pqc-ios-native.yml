@@ -135,7 +135,7 @@ jobs:
           git diff --exit-code --quiet -- 'apps/ios/**/*.swift' apps/shared/OpenClawKit/Sources
           echo "IOS_OPENCLAW_DEBUG_BUILD=PASS"
           echo "OPENCLAW_E2E_APP=$(dirname "$plist")" >> "$GITHUB_ENV"
-      - name: Verify the installed app, retry pause and live token correction
+      - name: Verify retry pause and live recovery with explicit reconnect if needed
         timeout-minutes: 105
         run: |
           set -euo pipefail

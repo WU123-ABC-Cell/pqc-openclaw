@@ -170,7 +170,7 @@ async function launch(port, waitForProof, token) {
       stage = "await-corrected-session";
       // Let the gateway handle a signed request while the UI runner is
       // collecting results. A failed UI test still fails this acceptance.
-      confirmation = confirmLink().catch((error) => {
+      confirmation = runUI("testConfirmStagedLink").catch((error) => {
         const reason = /^[a-z0-9-]{1,64}$/.test(error.message) ? error.message : "driver";
         writeSync(3, prefix + "UI_FAILURE=" + reason + "\n");
         const timer = setTimeout(() => uiFailure.reject(error), 30000);
@@ -178,8 +178,20 @@ async function launch(port, waitForProof, token) {
         return error;
       });
     };
-    async function confirmLink() {
-      const resultBundle = resolve(process.env.OPENCLAW_HOME, "Recovery.xcresult");
+    async function reconnect(beginManual) {
+      stage = "manual-reconnect";
+      assert(confirmation, "ui-not-started");
+      const error = await confirmation;
+      if (error) {
+        throw error;
+      }
+      assert((await processIdentity()) === initialProcess, "app-not-running");
+      beginManual();
+      mark("MANUAL_RECONNECT_STARTED");
+      await runUI("testReconnectAfterApproval");
+    }
+    async function runUI(testName) {
+      const resultBundle = resolve(process.env.OPENCLAW_HOME, testName + ".xcresult");
       try {
         const run = exec(
           "xcodebuild",
@@ -198,7 +210,7 @@ async function launch(port, waitForProof, token) {
             resultBundle,
             "-parallel-testing-enabled",
             "NO",
-            "-only-testing:RecoveryUITests/RecoveryUITests/testConfirmStagedLink",
+            "-only-testing:RecoveryUITests/RecoveryUITests/" + testName,
             "test-without-building",
           ],
           {
@@ -214,7 +226,7 @@ async function launch(port, waitForProof, token) {
             for (const [tag, marker] of [
               ["Testing started", "XCTEST_STARTED"],
               ["Test Suite", "XCTEST_SUITE"],
-              ["testConfirmStagedLink]' passed", "XCTEST_CASE_PASSED"],
+              [testName + "]' passed", "XCTEST_CASE_PASSED"],
             ]) {
               if (text.includes(tag) && !reported.has(marker)) {
                 reported.add(marker);
@@ -224,13 +236,27 @@ async function launch(port, waitForProof, token) {
           });
         }
         const { stdout, stderr } = await run;
+        const output = stdout + stderr;
+        if (testName === "testReconnectAfterApproval") {
+          if (output.includes("IOS_TAP_RECONNECT")) {
+            mark("TAPPED_RECONNECT");
+          }
+          if (output.includes("IOS_TAP_RESUME_AFTER_APPROVAL")) {
+            mark("TAPPED_RESUME_AFTER_APPROVAL");
+          }
+        }
         mark("XCODEBUILD_EXIT_ZERO");
         if ((stdout + stderr).includes("** TEST EXECUTE SUCCEEDED **")) {
           mark("XCODE_TEST_EXECUTE_BANNER");
         }
       } catch (error) {
         const output = String(error.stdout) + String(error.stderr);
-        for (const code of ["unexpected-system-prompt", "no-enabled-connect-button"]) {
+        for (const code of [
+          "unexpected-system-prompt",
+          "no-enabled-connect-button",
+          "no-enabled-reconnect-button",
+          "product-not-in-foreground",
+        ]) {
           if (output.includes(code)) {
             throw new Error(code, { cause: error });
           }
@@ -259,33 +285,37 @@ async function launch(port, waitForProof, token) {
         "ui-result-counts",
       );
       mark("ONE_UI_TEST_PASSED");
-      mark("CONFIRM_LINK_UI_TEST");
+      mark(testName === "testConfirmStagedLink" ? "CONFIRM_LINK_UI_TEST" : "RECONNECT_UI_TEST");
     }
     const proof = await Promise.race([
       uiFailure.promise,
-      waitForProof(async (beginRelaunch, original) => {
-        if (recovery) {
-          stage = "live-confirmation";
-          await verifyLiveCorrection();
-          checkDatabase(database, original);
-          assert(inode(database) === dbInode && inode(binary) === appInode, "live-install");
-          for (let n = 0; n < 240 && !logText().includes(connected); n++) {
-            await delay(250);
+      waitForProof(
+        async (beginRelaunch, original) => {
+          if (recovery) {
+            stage = "live-confirmation";
+            await verifyLiveCorrection();
+            checkDatabase(database, original);
+            assert(inode(database) === dbInode && inode(binary) === appInode, "live-install");
+            for (let n = 0; n < 240 && !logText().includes(connected); n++) {
+              await delay(250);
+            }
+            assert(logText().includes(connected), "live-client-log");
+            mark("LIVE_CLIENT_AND_DATABASE");
+            assert(confirmation, "ui-not-started");
+            const error = await confirmation;
+            if (error) {
+              throw error;
+            }
+            stage = "approved-relaunch";
           }
-          assert(logText().includes(connected), "live-client-log");
-          mark("LIVE_CLIENT_AND_DATABASE");
-          assert(confirmation, "ui-not-started");
-          const error = await confirmation;
-          if (error) {
-            throw error;
-          }
-          stage = "approved-relaunch";
-        }
-        await sim("terminate", [bundle]);
-        beginRelaunch();
-        await start();
-        mark("RELAUNCHED_AFTER_APPROVAL");
-      }, correct),
+          await sim("terminate", [bundle]);
+          beginRelaunch();
+          await start();
+          mark("RELAUNCHED_AFTER_APPROVAL");
+        },
+        correct,
+        reconnect,
+      ),
       new Promise((_, reject) => {
         timeout.addEventListener("abort", () => reject(new Error("handshake-timeout")), {
           once: true,

@@ -37,4 +37,33 @@ final class RecoveryUITests: XCTestCase {
         }
         XCTFail("no-enabled-connect-button")
     }
+
+    @MainActor
+    func testReconnectAfterApproval() throws {
+        // Do not launch, reapply a setup link, edit credentials, or reset the app.
+        let app = XCUIApplication(bundleIdentifier: recoveryProductID)
+        if app.state == .runningBackground || app.state == .runningBackgroundSuspended {
+            app.activate()
+        }
+        guard app.wait(for: .runningForeground, timeout: 20) else {
+            XCTFail("product-not-in-foreground")
+            return
+        }
+        for index in 0..<9 {
+            for title in ["Resume After Approval", "Reconnect"] {
+                let button = app.buttons[title].firstMatch
+                if button.exists && button.isEnabled && button.isHittable {
+                    button.tap()
+                    print(title == "Reconnect" ? "IOS_TAP_RECONNECT" : "IOS_TAP_RESUME_AFTER_APPROVAL")
+                    return
+                }
+            }
+            if index < 3 {
+                app.swipeDown()
+            } else {
+                app.swipeUp()
+            }
+        }
+        XCTFail("no-enabled-reconnect-button")
+    }
 }

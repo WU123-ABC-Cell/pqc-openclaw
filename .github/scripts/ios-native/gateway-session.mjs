@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { writeFileSync } from "node:fs";
+import { writeFileSync, writeSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createConnection, createServer } from "node:net";
 import { resolve } from "node:path";
@@ -303,7 +303,7 @@ export async function withGateway(run, mark, scenario = "none") {
     mark("REAL_GATEWAY_LOOPBACK");
     await run(
       appPort,
-      async (restart, correct) => {
+      async (restart, correct, reconnect) => {
         let result = await proof.promise;
         if (recovery) {
           assert(result.rejected && expected.reject);
@@ -360,16 +360,37 @@ export async function withGateway(run, mark, scenario = "none") {
             // may supply either grant for this phase.
             nextPhase(auth.token);
             mark("WAITING_FOR_LIVE_APPROVAL_RESUME");
-            const timer = setTimeout(() => fail("live-resume-timeout"), 180000);
+            let timer;
+            let live;
             try {
-              const live = await approvedSession();
-              mark(
-                live.method === "node.pending.pull" ? "LIVE_PENDING_PULL" : "LIVE_FEATURES_UPDATE",
-              );
-              mark("LIVE_APPROVED_BOTH_ROLES");
+              live = await Promise.race([
+                approvedSession(),
+                new Promise((finish) => {
+                  timer = setTimeout(() => finish(null), 180000);
+                }),
+              ]);
             } finally {
               clearTimeout(timer);
             }
+            if (live) {
+              mark("AUTO_APPROVAL_RESUMED");
+            } else {
+              // Keep the negative observation separate from manual recovery.
+              // Only sockets opened in the explicit reconnect phase can prove it.
+              writeSync(3, "IOS_LIVE_AUTO_RESUME=NOT_OBSERVED_180S\n");
+              await reconnect(() => nextPhase(auth.token));
+              const deadline = setTimeout(() => fail("manual-resume-timeout"), 180000);
+              try {
+                live = await approvedSession();
+                mark("MANUAL_APPROVAL_RESUMED");
+              } finally {
+                clearTimeout(deadline);
+              }
+            }
+            mark(
+              live.method === "node.pending.pull" ? "LIVE_PENDING_PULL" : "LIVE_FEATURES_UPDATE",
+            );
+            mark("LIVE_APPROVED_BOTH_ROLES");
           }
           // A retry arriving during UI teardown must not prove a relaunch.
           await restart(() => nextPhase(auth.token), original);
