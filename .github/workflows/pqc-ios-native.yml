@@ -1,4 +1,4 @@
-name: PQC iOS 26 native acceptance (eec880cc76)
+name: PQC iOS 26 native acceptance (04f516dbec)
 on:
   push:
     branches: [review/ios-native-304f792592]
@@ -7,7 +7,7 @@ permissions:
   contents: read
 
 env:
-  PRODUCT_SHA: eec880cc76046275f5277f2f05964fe64dfde61a
+  PRODUCT_SHA: 04f516dbece0aa5fc72c901c7c68d39ea82ba5a8
 
 jobs:
   ios:
@@ -216,10 +216,12 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
           log="$RUNNER_TEMP/apple-retry-tests.log"
-          if ! swift test --package-path apps/shared/OpenClawKit --filter 'GatewayErrorsTests|GatewayNodeSessionTests/.*token.*' > "$log" 2>&1; then
+          if ! swift test --package-path apps/shared/OpenClawKit --no-parallel --filter 'DeviceAuthStoreTests|GatewayErrorsTests|GatewayNodeSessionTests/.*token.*' > "$log" 2>&1; then
             grep -Ei 'error:|fatal:|failed|issue recorded' "$log" | cut -c1-250 | tail -20 || true
             exit 1
           fi
+          grep -Fi 'late rejection clears only the submitted device token' "$log" | grep -i 'passed'
+          grep -Fi 'clear token distinguishes one scope from every scope' "$log" | grep -i 'passed'
           grep -Fi 'shared token rejection pauses' "$log" | grep -i 'passed'
           grep -Fi 'token mismatch retries stored' "$log" | grep -i 'passed'
           grep -Ei 'Test run with .*tests?.*passed' "$log"
