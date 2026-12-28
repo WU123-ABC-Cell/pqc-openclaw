@@ -745,6 +745,19 @@ describe("GatewayClient close handling", () => {
     client.stop();
   });
 
+  it("preserves cached device auth when an explicit old device token is rejected", () => {
+    const client = createClientWithIdentity("replacement", vi.fn(), {
+      deviceToken: "retired-device-token",
+    });
+    try {
+      client.start();
+      getLatestWs().emitClose(1008, "unauthorized: device token mismatch");
+      expect(clearDeviceAuthTokenMock).not.toHaveBeenCalled();
+    } finally {
+      client.stop();
+    }
+  });
+
   it("does not break close flow when token clear throws", () => {
     clearDeviceAuthTokenMock.mockImplementation(() => {
       throw new Error("disk unavailable");

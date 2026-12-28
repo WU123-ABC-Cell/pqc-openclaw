@@ -1023,6 +1023,8 @@ export class GatewayClient {
       code !== 1008 ||
       !normalizeLowercaseStringOrEmpty(reason).includes("device token mismatch") ||
       this.opts.token ||
+      // A rejected explicit device token says nothing about the cached credential.
+      this.opts.deviceToken?.trim() ||
       this.opts.password ||
       !this.opts.deviceIdentity
     ) {
