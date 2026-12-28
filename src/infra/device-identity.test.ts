@@ -11,7 +11,11 @@ import {
 import { withTempDir } from "../test-utils/temp-dir.js";
 import { acquireDeviceIdentityCoordinator } from "./device-identity-coordinator.js";
 import { normalizeLegacyDeviceIdentity } from "./device-identity-legacy.js";
-import type { DeviceIdentityStoreOptions } from "./device-identity-store.js";
+import {
+  generateStoredDeviceIdentity,
+  type DeviceIdentityStoreOptions,
+} from "./device-identity-store.js";
+import { writeVersionZeroIdentity } from "./device-identity-v0.test-helpers.js";
 import {
   deriveDeviceIdFromPublicKey,
   loadDeviceIdentityIfPresent,
@@ -23,6 +27,11 @@ import {
   verifyDeviceSignature,
   type DeviceIdentity,
 } from "./device-identity.js";
+import { requireNodeSqlite } from "./node-sqlite.js";
+import {
+  detectLegacyDeviceIdentity,
+  migrateLegacyDeviceIdentity,
+} from "./state-migrations.device-identity.js";
 
 const SWIFT_RAW_DEVICE_ID = "56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c";
 const SWIFT_RAW_PUBLIC_KEY = "A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=";
@@ -189,67 +198,95 @@ describe("device identity SQLite store", () => {
     });
   });
 
-  it.skip("adopts a Swift-created version-zero identity database and completes the shared schema", async () => {
-    await withTempDir("openclaw-device-identity-swift-db-", async (rootDir) => {
-      const options = storeOptions(rootDir);
-      const expected = normalizeLegacyDeviceIdentity({
-        deviceId: SWIFT_RAW_DEVICE_ID,
-        publicKey: SWIFT_RAW_PUBLIC_KEY,
-        privateKey: SWIFT_RAW_PRIVATE_KEY,
-        createdAtMs: 1_700_000_000_000,
-      });
-      if (!expected) {
-        throw new Error("Swift identity fixture must normalize");
-      }
-      fs.mkdirSync(path.dirname(options.path!), { recursive: true });
-      const sqlite = await import("node:sqlite");
-      const database = new sqlite.DatabaseSync(options.path!);
-      database.exec(`
-        CREATE TABLE device_identities (
-          identity_key TEXT NOT NULL PRIMARY KEY,
-          device_id TEXT NOT NULL,
-          public_key_pem TEXT NOT NULL,
-          private_key_pem TEXT NOT NULL,
-          created_at_ms INTEGER NOT NULL,
-          updated_at_ms INTEGER NOT NULL
-        ) STRICT;
-        CREATE INDEX idx_device_identities_device
-          ON device_identities(device_id, updated_at_ms DESC);
-      `);
-      database
-        .prepare(`
-          INSERT INTO device_identities (
-            identity_key, device_id, public_key_pem, private_key_pem, created_at_ms, updated_at_ms
-          ) VALUES (?, ?, ?, ?, ?, ?)
-        `)
-        .run(
-          "primary",
-          expected.deviceId,
-          expected.publicKeyPem,
-          expected.privateKeyPem,
-          expected.createdAtMs,
-          expected.createdAtMs,
-        );
-      database.close();
+  it.each(["Ed25519", "ML-DSA-65"] as const)(
+    "upgrades a version-zero identity database without replacing its %s identity",
+    async (algorithm) => {
+      await withTempDir("openclaw-device-identity-swift-db-", async (rootDir) => {
+        const env = { OPENCLAW_STATE_DIR: rootDir };
+        const options = { ...storeOptions(rootDir), env };
+        const legacy = algorithm === "Ed25519";
+        const expected = legacy
+          ? normalizeLegacyDeviceIdentity({
+              deviceId: SWIFT_RAW_DEVICE_ID,
+              publicKey: SWIFT_RAW_PUBLIC_KEY,
+              privateKey: SWIFT_RAW_PRIVATE_KEY,
+              createdAtMs: 1_700_000_000_000,
+            })
+          : generateStoredDeviceIdentity(1_700_000_000_000, undefined, {
+              allowPlaintextPrivateKey: true,
+            });
+        if (!expected) {
+          throw new Error("Swift identity fixture must normalize");
+        }
+        writeVersionZeroIdentity(options.path!, expected);
+        const load = () => loadOrCreateDeviceIdentity(options);
+        if (legacy) {
+          expect(load).toThrow(/invalid persisted device identity.*doctor --fix/);
+        } else {
+          expect(load().deviceId).toBe(expected.deviceId);
+        }
+        closeOpenClawStateDatabaseForTest();
 
-      expect(loadOrCreateDeviceIdentity(options)).toEqual({
-        deviceId: expected.deviceId,
-        publicKeyPem: expected.publicKeyPem,
-        privateKeyPem: expected.privateKeyPem,
+        const migration = { stateDir: rootDir, env, doctorOnlyStateMigrations: true };
+        const detected = detectLegacyDeviceIdentity(migration);
+        expect(detected.hasLegacy).toBe(false);
+        expect(detected.hasInvalidCanonical).toBe(true);
+        const result = await migrateLegacyDeviceIdentity({ ...migration, detected });
+        if (legacy) {
+          expect(result.changes).toEqual([]);
+          expect(result.warnings.join("\n")).toContain("preserved");
+          expect(load).toThrow(/invalid persisted device identity.*doctor --fix/);
+        } else {
+          expect(result.warnings).toEqual([]);
+          expect(result.changes.join("\n")).toContain("Upgraded authenticated wrapping");
+          closeOpenClawStateDatabaseForTest();
+          const reopened = load();
+          expect(reopened.deviceId).toBe(expected.deviceId);
+          expect(reopened.publicKeyPem).toBe(expected.publicKeyPem);
+          expect(reopened.privateKeyPem === expected.privateKeyPem).toBe(true);
+        }
+        closeOpenClawStateDatabaseForTest();
+        const { DatabaseSync } = requireNodeSqlite();
+        const verified = new DatabaseSync(options.path!, { readOnly: true });
+        try {
+          expect(verified.prepare("PRAGMA user_version").get()).toEqual({
+            user_version: OPENCLAW_STATE_SCHEMA_VERSION,
+          });
+          expect(
+            verified
+              .prepare("SELECT role, schema_version FROM schema_meta WHERE meta_key = 'primary'")
+              .get(),
+          ).toEqual({ role: "global", schema_version: OPENCLAW_STATE_SCHEMA_VERSION });
+          expect(
+            verified
+              .prepare(`
+                SELECT identity_key, device_id, created_at_ms,
+                  public_key_pem = ? AS same_public,
+                  private_key_pem = ? AS expected_private,
+                  mldsa_private_key_pem IS NULL AS no_plain_copy,
+                  mldsa_private_key_wrapped IS NOT NULL AS wrapped,
+                  mldsa_private_key_wrap_key_id IS NOT NULL AS key_id_present
+                FROM device_identities
+              `)
+              .all(expected.publicKeyPem, legacy ? expected.privateKeyPem : ""),
+          ).toEqual([
+            {
+              identity_key: "primary",
+              device_id: expected.deviceId,
+              created_at_ms: expected.createdAtMs,
+              same_public: 1,
+              expected_private: 1,
+              no_plain_copy: 1,
+              wrapped: legacy ? 0 : 1,
+              key_id_present: legacy ? 0 : 1,
+            },
+          ]);
+        } finally {
+          verified.close();
+        }
       });
-      closeOpenClawStateDatabaseForTest();
-      const verified = new sqlite.DatabaseSync(options.path!, { readOnly: true });
-      expect(verified.prepare("PRAGMA user_version").get()).toEqual({
-        user_version: OPENCLAW_STATE_SCHEMA_VERSION,
-      });
-      expect(
-        verified
-          .prepare("SELECT role, schema_version FROM schema_meta WHERE meta_key = 'primary'")
-          .get(),
-      ).toEqual({ role: "global", schema_version: OPENCLAW_STATE_SCHEMA_VERSION });
-      verified.close();
-    });
-  });
+    },
+  );
 
   it("keeps process identities cached by database path and identity key", async () => {
     await withTempDir("openclaw-device-identity-cache-", async (rootDir) => {

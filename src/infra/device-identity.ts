@@ -205,6 +205,17 @@ function resolveFallbackFileKeyring(
       }
       hasWrappedIdentity =
         withExistingOpenClawStateDatabaseReadOnly(({ db }) => {
+          // An encrypted retirement archive still needs its original key even if the active row is lost.
+          if (
+            db
+              .prepare(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'retired_device_identities'",
+              )
+              .get() &&
+            db.prepare("SELECT 1 FROM retired_device_identities LIMIT 1").get()
+          ) {
+            return true;
+          }
           const table = db
             .prepare(
               "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'device_identities'",

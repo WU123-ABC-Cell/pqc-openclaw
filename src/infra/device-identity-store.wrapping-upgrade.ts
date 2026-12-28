@@ -19,6 +19,11 @@ import {
   type StoredDeviceIdentity,
 } from "./device-identity-store.crypto.js";
 import { inspectIdentityPopulationRow } from "./device-identity-store.population-preflight.js";
+import {
+  insertRetirement,
+  planRetirement,
+  verifyRetirement,
+} from "./device-identity-store.retirement.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "./kysely-sync.js";
 import { decodeMlDsa65SecretKey } from "./mldsa65-key-storage.js";
 
@@ -68,10 +73,13 @@ export function upgradeStoredIdentityPopulation(
   readRow: ReadRow,
   isKeyAccessError: (error: unknown) => boolean,
   encodeRow: (key: string, identity: StoredDeviceIdentity, updatedAt: number) => Row,
-  params: { createMissingPrimary?: boolean } = {},
+  params: { createMissingPrimary?: boolean; retireLegacyPrimaryId?: string } = {},
 ) {
   const snapshot = inspectStoredIdentityPopulation(options, readRow, isKeyAccessError);
-  const blocked = snapshot.report.filter((row) => row.status === "blocked");
+  const retiring = params.retireLegacyPrimaryId !== undefined;
+  const blocked = snapshot.report.filter(
+    (row) => row.status === "blocked" && !(retiring && row.identityKey === "primary"),
+  );
   const pendingNative = snapshot.report
     .filter((row) => row.status === "needs-native-verification")
     .map((row) => row.identityKey);
@@ -81,8 +89,10 @@ export function upgradeStoredIdentityPopulation(
   const createPrimary =
     params.createMissingPrimary === true &&
     !snapshot.rows.some((row) => row.identity_key === "primary");
-  const candidates = snapshot.report.filter((row) => row.status === "needs-upgrade");
-  if (!candidates.length && !createPrimary) {
+  const candidates = retiring
+    ? []
+    : snapshot.report.filter((row) => row.status === "needs-upgrade");
+  if (!candidates.length && !createPrimary && !retiring) {
     return { upgraded: [], blocked, pendingNative, createdPrimary: false };
   }
   const provider = options.wrappingKeyProvider;
@@ -112,7 +122,8 @@ export function upgradeStoredIdentityPopulation(
     };
     const planned = new Map<string, Row>();
     let newPrimary: Row | undefined;
-    if (createPrimary) {
+    let archive: ReturnType<typeof planRetirement> | undefined;
+    if (createPrimary || retiring) {
       const identity = generateStoredDeviceIdentity(Date.now(), frozen);
       newPrimary = encodeRow("primary", identity, identity.createdAtMs);
       if (
@@ -120,6 +131,16 @@ export function upgradeStoredIdentityPopulation(
         "verified"
       ) {
         throw new DeviceIdentityStorageError("Doctor could not verify the new primary identity.");
+      }
+      if (params.retireLegacyPrimaryId !== undefined) {
+        archive = planRetirement(
+          snapshot.rows.find((row) => row.identity_key === "primary"),
+          params.retireLegacyPrimaryId,
+          newPrimary,
+          frozen,
+        );
+        planned.set("primary", newPrimary);
+        newPrimary = undefined;
       }
     }
     for (const candidate of candidates) {
@@ -181,6 +202,9 @@ export function upgradeStoredIdentityPopulation(
             "Identity population changed during Doctor planning; retry.",
           );
         }
+        if (archive) {
+          insertRetirement(db, archive);
+        }
         for (const [identityKey, row] of planned) {
           executeSqliteQuerySync(
             db,
@@ -194,6 +218,9 @@ export function upgradeStoredIdentityPopulation(
           db,
           sql.selectFrom("device_identities").selectAll().orderBy("identity_key"),
         ).rows;
+        if (archive) {
+          verifyRetirement(db, archive);
+        }
         const expected = snapshot.rows.map((row) => planned.get(row.identity_key) ?? row);
         if (newPrimary) {
           expected.push(newPrimary);

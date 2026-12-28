@@ -499,7 +499,7 @@ export function listDeviceIdentityWrappingUpgrades(
 
 export function upgradeDeviceIdentityPopulationWrapped(
   options: DeviceIdentityStoreOptions = {},
-  params: { createMissingPrimary?: boolean } = {},
+  params: { createMissingPrimary?: boolean; retireLegacyPrimaryId?: string } = {},
 ) {
   return upgradeStoredIdentityPopulation(
     options,

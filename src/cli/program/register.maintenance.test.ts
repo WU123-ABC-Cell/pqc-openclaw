@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { registerMaintenanceCommands } from "./register.maintenance.js";
 
 const mocks = vi.hoisted(() => ({
+  retire: vi.fn(),
   doctorCommand: vi.fn(),
   dashboardCommand: vi.fn(),
   resetCommand: vi.fn(),
@@ -24,6 +25,10 @@ const {
   runtime,
   runDoctorLintCli,
 } = mocks;
+
+vi.mock("../../infra/state-migrations.device-identity-sqlite.js", () => ({
+  retireLegacySqliteDevice: mocks.retire,
+}));
 
 vi.mock("../../commands/doctor.js", () => ({
   doctorCommand: mocks.doctorCommand,
@@ -58,6 +63,27 @@ function commandCall(mock: ReturnType<typeof vi.fn>): [typeof runtime, Record<st
 }
 
 describe("registerMaintenanceCommands doctor action", () => {
+  it.each([
+    ["--fix"],
+    ["--yes"],
+    ["--repair"],
+    ["--force"],
+    ["--state-sqlite", "compact"],
+    ["--json"],
+    ["--retire-legacy-device", "0".repeat(64)],
+  ])("rejects retirement combined with %s", async (...args) => {
+    await runMaintenanceCli(["doctor", "--retire-legacy-device", "inspect", ...args]);
+    expect(runtime.exit).toHaveBeenCalledWith(2);
+    expect(mocks.retire).not.toHaveBeenCalled();
+    expect(doctorCommand).not.toHaveBeenCalled();
+  });
+  it("routes retirement separately and fails closed on refusal", async () => {
+    mocks.retire.mockResolvedValueOnce({ changes: [], warnings: ["refused"] });
+    await runMaintenanceCli(["doctor", "--retire-legacy-device", "a".repeat(64)]);
+    expect(runtime.error).toHaveBeenCalledWith("refused");
+    expect(runtime.exit).toHaveBeenCalledWith(1);
+    expect(doctorCommand).not.toHaveBeenCalled();
+  });
   async function runMaintenanceCli(args: string[]) {
     const program = new Command();
     registerMaintenanceCommands(program);

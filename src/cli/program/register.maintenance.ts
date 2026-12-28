@@ -64,6 +64,11 @@ export function registerMaintenanceCommands(program: Command) {
       "--session-sqlite <mode>",
       "Run session SQLite migration mode (dry-run|import|validate|inspect|compact|restore|recover)",
     )
+    .option(
+      "--retire-legacy-device <inspect|device-id>",
+      "Inspect or explicitly archive the legacy SQLite primary and require fresh pairing",
+      (value: string, previous?: string) => (previous === undefined ? value : ""),
+    )
     .option("--state-sqlite <mode>", "Run shared state SQLite maintenance mode (compact)")
     .option("--session-sqlite-store <path>", "With --session-sqlite: inspect one session store")
     .option("--session-sqlite-agent <id>", "With --session-sqlite: inspect one agent")
@@ -100,6 +105,35 @@ export function registerMaintenanceCommands(program: Command) {
       [],
     )
     .action(async (opts, command) => {
+      if (typeof opts.retireLegacyDevice === "string") {
+        if (
+          hasExplicitOptions(command, [
+            ...STATE_SQLITE_CONFLICTING_OPTION_NAMES,
+            "stateSqlite",
+            "json",
+          ]) ||
+          !/^(?:inspect|[a-f0-9]{64})$/u.test(opts.retireLegacyDevice)
+        ) {
+          defaultRuntime.error(
+            "Use --retire-legacy-device alone, once, with inspect or the full old device ID.",
+          );
+          defaultRuntime.exit(2);
+          return;
+        }
+        const { retireLegacySqliteDevice } =
+          await import("../../infra/state-migrations.device-identity-sqlite.js");
+        const result = await retireLegacySqliteDevice(opts.retireLegacyDevice);
+        for (const change of result.changes) {
+          defaultRuntime.log(change);
+        }
+        for (const warning of result.warnings) {
+          defaultRuntime.error(warning);
+        }
+        if (result.warnings.length) {
+          defaultRuntime.exit(1);
+        }
+        return;
+      }
       if (
         typeof opts.stateSqlite === "string" &&
         hasExplicitOptions(command, STATE_SQLITE_CONFLICTING_OPTION_NAMES)

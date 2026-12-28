@@ -667,7 +667,7 @@ export async function detectLegacyStateMigrations(params: {
     ],
     [
       deviceIdentity.hasInvalidCanonical && !deviceIdentity.hasLegacy,
-      "- Primary device identity: invalid SQLite row → new device identity",
+      "- Primary device identity: check SQLite wrapping and preserve blocked rows (for Ed25519 run openclaw doctor --retire-legacy-device inspect)",
     ],
     [execApprovals.hasLegacy, "- Exec approvals: legacy JSON → shared SQLite state"],
     [mcpOauth.hasLegacy, "- MCP OAuth credentials: legacy JSON → shared SQLite state"],

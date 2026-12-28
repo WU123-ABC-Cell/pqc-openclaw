@@ -14,6 +14,18 @@ import {
   repairLegacySubagentRetainedResults,
 } from "./openclaw-state-db-legacy-backfills.js";
 import { ensureColumn } from "./openclaw-state-db-schema-helpers.js";
+import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
+
+// Called only within the first retirement write transaction, never on database open.
+export function ensureRetiredDeviceIdentitiesSchema(db: DatabaseSync): void {
+  const ddl = OPENCLAW_STATE_SCHEMA_SQL.match(
+    /CREATE TABLE IF NOT EXISTS retired_device_identities \([\s\S]*?\n\) STRICT;/u,
+  )?.[0];
+  if (!ddl) {
+    throw new Error("Missing retirement schema.");
+  }
+  db.exec(ddl);
+}
 
 export function ensureAgentDeletionJournalSchema(database: DatabaseSync): void {
   database.exec(`

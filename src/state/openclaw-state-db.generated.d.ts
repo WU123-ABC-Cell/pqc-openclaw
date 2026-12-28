@@ -1020,6 +1020,14 @@ export interface PluginStateEntries {
   value_json: string;
 }
 
+export interface RetiredDeviceIdentities {
+  legacy_device_id: string;
+  replacement_device_id: string;
+  retired_at_ms: number;
+  wrapped_identity: string;
+  wrapping_key_id: string;
+}
+
 export interface SandboxRegistryEntries {
   backend_id: string | null;
   cdp_port: number | null;
@@ -1636,6 +1644,7 @@ export interface DB {
   plugin_binding_approvals: PluginBindingApprovals;
   plugin_blob_entries: PluginBlobEntries;
   plugin_state_entries: PluginStateEntries;
+  retired_device_identities: RetiredDeviceIdentities;
   sandbox_registry_entries: SandboxRegistryEntries;
   schema_meta: SchemaMeta;
   session_groups: SessionGroups;

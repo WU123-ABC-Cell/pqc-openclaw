@@ -559,6 +559,14 @@ CREATE TABLE IF NOT EXISTS device_identities (
 CREATE INDEX IF NOT EXISTS idx_device_identities_device
   ON device_identities(device_id, updated_at_ms DESC);
 
+CREATE TABLE IF NOT EXISTS retired_device_identities (
+  legacy_device_id TEXT NOT NULL PRIMARY KEY,
+  replacement_device_id TEXT NOT NULL UNIQUE,
+  retired_at_ms INTEGER NOT NULL,
+  wrapping_key_id TEXT NOT NULL,
+  wrapped_identity TEXT NOT NULL
+) STRICT;
+
 CREATE TABLE IF NOT EXISTS device_auth_tokens (
   device_id TEXT NOT NULL,
   role TEXT NOT NULL,

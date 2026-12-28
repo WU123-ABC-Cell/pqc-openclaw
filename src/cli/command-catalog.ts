@@ -398,7 +398,10 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
       loadPlugins: "never",
       // Shared-state maintenance must acquire exclusive ownership before any
       // config-health observation can open the canonical SQLite database.
-      networkProxy: ({ argv }) => (hasCliOption(argv, "--state-sqlite") ? "bypass" : "default"),
+      networkProxy: ({ argv }) =>
+        hasCliOption(argv, "--state-sqlite") || hasCliOption(argv, "--retire-legacy-device")
+          ? "bypass"
+          : "default",
     },
   },
   { commandPath: ["exec-approvals"], policy: { networkProxy: "bypass" } },
