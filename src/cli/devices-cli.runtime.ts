@@ -20,6 +20,7 @@ import {
   type OperatorScope,
 } from "../gateway/method-scopes.js";
 import { isLoopbackHost } from "../gateway/net.js";
+import { isOperatorScope } from "../gateway/operator-scopes.js";
 import {
   approveDevicePairing,
   formatDevicePairingForbiddenMessage,
@@ -1192,15 +1193,52 @@ export async function runDevicesRotateCommand(opts: DevicesRpcOpts): Promise<voi
   defaultRuntime.writeJson(result);
 }
 
+// Pairing authorizes the RPC. The gateway also checks the target token's scopes.
+// Only use an unambiguous summary from this gateway, never local pairing state.
+async function resolveOperatorRevokeScopes(
+  opts: DevicesRpcOpts,
+  deviceId: string,
+): Promise<OperatorScope[]> {
+  const pairingOnly: OperatorScope[] = [PAIRING_SCOPE];
+  const summary = await callGatewayCli("device.pair.list", opts, {}, { scopes: pairingOnly }).catch(
+    () => undefined,
+  );
+  const matches = parseDevicePairingList(summary).paired?.filter(
+    (entry) => entry?.deviceId === deviceId,
+  );
+  if (matches?.length !== 1 || !Array.isArray(matches[0]?.tokens)) {
+    return pairingOnly;
+  }
+  const tokens = matches[0].tokens.filter((token) => token?.role === OPERATOR_ROLE);
+  const token = tokens[0];
+  if (
+    tokens.length !== 1 ||
+    !token ||
+    token.revokedAtMs !== undefined ||
+    !Array.isArray(token.scopes)
+  ) {
+    return pairingOnly;
+  }
+  const scopes = new Set<OperatorScope>(pairingOnly);
+  for (const scope of token.scopes) {
+    if (!isOperatorScope(scope) || scope === ADMIN_SCOPE) {
+      return pairingOnly;
+    }
+    scopes.add(scope);
+  }
+  return [...scopes];
+}
+
 export async function runDevicesRevokeCommand(opts: DevicesRpcOpts): Promise<void> {
   const required = resolveRequiredDeviceRole(opts);
   if (!required) {
     return;
   }
-  const result = await callGatewayCli("device.token.revoke", opts, {
-    deviceId: required.deviceId,
-    role: required.role,
-  });
+  const scopes =
+    required.role === OPERATOR_ROLE
+      ? await resolveOperatorRevokeScopes(opts, required.deviceId)
+      : undefined;
+  const result = await callGatewayCli("device.token.revoke", opts, required, { scopes });
   defaultRuntime.writeJson(result);
 }
 /* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

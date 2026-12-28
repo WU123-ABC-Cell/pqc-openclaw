@@ -743,6 +743,93 @@ describe("devices cli clear", () => {
 });
 
 describe("devices cli tokens", () => {
+  describe("revoke session scopes", () => {
+    afterEach(() => {
+      callGateway.mockReset();
+    });
+    it("uses only pairing if there is no same-gateway token summary", async () => {
+      rejectGatewayForLocalFallback();
+      callGateway.mockResolvedValueOnce({ ok: true });
+      await runDevicesCommand(["revoke", "--device", "device-1", "--role", "operator"]);
+      expectGatewayCall(1, { method: "device.token.revoke", scopes: ["operator.pairing"] });
+      expect(listDevicePairing).not.toHaveBeenCalled();
+    });
+
+    it("requests only the selected operator token scopes when revoking", async () => {
+      callGateway
+        .mockResolvedValueOnce({
+          paired: [
+            pairedDevice({
+              deviceId: "other",
+              tokens: [{ role: "operator", scopes: ["operator.admin"] }],
+            }),
+            pairedDevice({
+              scopes: ["operator.write", "operator.admin"],
+              tokens: [
+                { role: "node", scopes: ["operator.write"] },
+                {
+                  role: "operator",
+                  scopes: ["operator.read", "operator.pairing", "operator.read"],
+                },
+              ],
+            }),
+          ],
+        })
+        .mockResolvedValueOnce({ revokedAtMs: 123 });
+      await runDevicesCommand(["revoke", "--device", "device-1", "--role", "operator"]);
+      expectGatewayCall(0, { method: "device.pair.list", scopes: ["operator.pairing"] });
+      expectGatewayCall(1, {
+        method: "device.token.revoke",
+        params: { deviceId: "device-1", role: "operator" },
+        scopes: ["operator.pairing", "operator.read"],
+      });
+      expect(callGateway).toHaveBeenCalledTimes(2);
+      expect(runtime.writeJson).toHaveBeenCalledWith({ revokedAtMs: 123 });
+    });
+
+    it.each([
+      { label: "unknown", scopes: ["operator.read", "operator.future"] },
+      { label: "admin", scopes: ["operator.read", "operator.admin"] },
+      { label: "malformed", scopes: ["operator.read", null] },
+      { label: "empty", scopes: [] },
+      { label: "missing", scopes: undefined },
+      { label: "revoked", scopes: ["operator.write"], revokedAtMs: 1 },
+    ])(
+      "does not expand revoke privileges for $label scope metadata",
+      async ({ scopes, revokedAtMs }) => {
+        mockGatewayPairingList(
+          {},
+          { scopes: ["operator.write"], tokens: [{ role: "operator", scopes, revokedAtMs }] },
+        );
+        callGateway.mockResolvedValueOnce({ ok: true });
+        await runDevicesCommand(["revoke", "--device", "device-1", "--role", "operator"]);
+        expectGatewayCall(1, { method: "device.token.revoke", scopes: ["operator.pairing"] });
+        expect(callGateway).toHaveBeenCalledTimes(2);
+      },
+    );
+
+    it("does not infer scopes from a hidden device, local state or a failed revoke", async () => {
+      callGateway.mockResolvedValueOnce({ paired: [] }).mockRejectedValueOnce(new Error("denied"));
+      await expect(
+        runDevicesCommand(["revoke", "--device", "device-1", "--role", "operator"]),
+      ).rejects.toThrow("denied");
+      expectGatewayCall(1, { method: "device.token.revoke", scopes: ["operator.pairing"] });
+      expect(listDevicePairing).not.toHaveBeenCalled();
+      expect(callGateway).toHaveBeenCalledTimes(2);
+      expect(runtime.writeJson).not.toHaveBeenCalled();
+    });
+
+    it("does not look up operator scopes for node token revocation", async () => {
+      callGateway.mockResolvedValueOnce({ ok: true });
+      await runDevicesCommand(["revoke", "--device", "device-1", "--role", "node"]);
+      expectGatewayCall(0, {
+        method: "device.token.revoke",
+        params: { deviceId: "device-1", role: "node" },
+      });
+      expect(callGateway).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it.each([
     {
       label: "rotates a token for a device role",
