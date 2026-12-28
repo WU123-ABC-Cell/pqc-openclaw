@@ -599,11 +599,11 @@ export async function migrateOrphanedSessionKeys(params: {
   const storeConfig = params.cfg.session?.store;
   const pluginAgentIds =
     params.additionalAgentIds ??
-    listPluginDoctorSessionStoreAgentIds({
+    (await listPluginDoctorSessionStoreAgentIds({
       config: params.cfg,
       env,
       pluginIds: collectRelevantDoctorPluginIds(params.cfg),
-    });
+    }));
   const pluginAgentIdSet = new Set(pluginAgentIds.map((id) => normalizeAgentId(id)));
 
   // Collect all known agent store paths with their owning agentIds.
@@ -784,11 +784,11 @@ export async function migrateLegacyAcpSessionMetadata(params: {
   const storeConfig = params.cfg.session?.store;
   const pluginAgentIds =
     params.pluginSessionStoreAgentIds ??
-    listPluginDoctorSessionStoreAgentIds({
+    (await listPluginDoctorSessionStoreAgentIds({
       config: params.cfg,
       env,
       pluginIds: collectRelevantDoctorPluginIds(params.cfg),
-    });
+    }));
   const normalizedPluginAgentIds = new Set(pluginAgentIds.map((id) => normalizeAgentId(id)));
   const declaredAgentIds = new Set([
     ...listConfiguredSessionStoreAgentIds(params.cfg).map((id) => normalizeAgentId(id)),

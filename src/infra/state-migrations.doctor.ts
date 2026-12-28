@@ -244,7 +244,7 @@ async function collectPluginDoctorStateMigrationPlans(params: {
 }): Promise<DetectedPluginDoctorStateMigrationPlan[]> {
   const plans: DetectedPluginDoctorStateMigrationPlan[] = [];
   const config = params.pluginDoctorConfig ?? params.cfg;
-  for (const entry of listPluginDoctorStateMigrationEntries({
+  for (const entry of await listPluginDoctorStateMigrationEntries({
     config,
     env: params.env,
   })) {
@@ -344,11 +344,11 @@ export async function detectLegacyStateMigrations(params: {
   const pluginConfig = params.pluginDoctorConfig ?? params.cfg;
   const pluginSessionStoreAgentIds =
     params.pluginSessionStoreAgentIds ??
-    listPluginDoctorSessionStoreAgentIds({
+    (await listPluginDoctorSessionStoreAgentIds({
       config: pluginConfig,
       env,
       pluginIds: collectRelevantDoctorPluginIds(pluginConfig),
-    });
+    }));
   const currentSessionStoreOwnership = resolveSessionStoreOwnership({
     cfg: params.cfg,
     env,
@@ -1310,7 +1310,7 @@ export async function autoMigrateLegacyState(params: {
     config: pluginDoctorConfig,
     env: { ...env, OPENCLAW_STATE_DIR: stateDir },
   });
-  const pluginSessionStoreAgentIds = listPluginDoctorSessionStoreAgentIds({
+  const pluginSessionStoreAgentIds = await listPluginDoctorSessionStoreAgentIds({
     config: pluginDoctorConfig,
     env,
     pluginIds: collectRelevantDoctorPluginIds(pluginDoctorConfig),

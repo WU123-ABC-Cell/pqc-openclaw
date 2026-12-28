@@ -50,13 +50,13 @@ export async function readDoctorConfigPreflightSnapshot(params: {
         })
       : result.pluginMetadataSnapshot;
     return {
-      snapshot: addDoctorLegacyIssues(result.snapshot, pluginMetadataSnapshot),
+      snapshot: await addDoctorLegacyIssues(result.snapshot, pluginMetadataSnapshot),
       pluginMigrationFingerprint: pluginMetadataSnapshot?.configFingerprint?.trim() || null,
       ...(pluginMetadataSnapshot ? { pluginMetadataSnapshot } : {}),
     };
   }
   return {
-    snapshot: addDoctorLegacyIssues(
+    snapshot: await addDoctorLegacyIssues(
       await readConfigFileSnapshot({
         ...sharedOptions,
         skipPluginValidation: params.skipPluginValidation,

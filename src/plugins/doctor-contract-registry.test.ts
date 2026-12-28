@@ -4,7 +4,10 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
-import { resolvePluginDoctorContractArtifactPath } from "./doctor-contract-artifact.js";
+import {
+  isBundledDoctorSource,
+  resolvePluginDoctorContractArtifactPath,
+} from "./doctor-contract-artifact.js";
 import { cleanupTrackedTempDirs, makeTrackedTempDir } from "./test-helpers/fs-fixtures.js";
 import {
   getRegistryJitiMocks,
@@ -60,6 +63,61 @@ describe("doctor-contract-registry module loader", () => {
     } = await import("./doctor-contract-registry.test-fixtures.js"));
     setPluginDoctorContractRegistryModuleLoaderFactoryForTest(mocks.createJiti);
     clearPluginDoctorContractRegistryCache();
+  });
+
+  it("restricts native source loading to direct canonical TypeScript artifacts", () => {
+    const extensions = fs.realpathSync(makeTempDir());
+    const root = path.join(extensions, "sample");
+    const file = path.join(root, "doctor-contract-api.ts");
+    fs.mkdirSync(path.join(root, "dist"), { recursive: true });
+    expect(isBundledDoctorSource(extensions, root, file)).toBe(false);
+    fs.writeFileSync(file, "export {};");
+    expect(isBundledDoctorSource(extensions, root, file)).toBe(true);
+    expect(isBundledDoctorSource(path.dirname(extensions), root, file)).toBe(false);
+    for (const other of [
+      path.join(root, "dist", "doctor-contract-api.ts"),
+      path.join(root, "doctor-contract-api.js"),
+    ]) {
+      fs.copyFileSync(file, other);
+      expect(isBundledDoctorSource(extensions, root, other)).toBe(false);
+    }
+    if (process.platform !== "win32") {
+      const alias = path.join(root, "contract-api.ts");
+      fs.symlinkSync(file, alias);
+      expect(isBundledDoctorSource(extensions, root, alias)).toBe(false);
+    }
+  });
+
+  it("keeps scoped preflight rules and valid migrations on the configured loader", async () => {
+    const { listPluginDoctorPreflightRules, listPluginDoctorStateMigrationEntries } =
+      await import("./doctor-contract-registry.js");
+    const rootDir = makeTempDir();
+    fs.writeFileSync(path.join(rootDir, "doctor-contract-api.ts"), "export {};");
+    const rule = { path: ["plugins", "entries", "demo", "old"], message: "legacy" };
+    const migration = {
+      id: "move",
+      label: "Move",
+      detectLegacyState: vi.fn(),
+      migrateLegacyState: vi.fn(),
+    };
+    mocks.createJiti.mockImplementation(() => () => ({
+      legacyConfigRules: [rule],
+      stateMigrations: [{}, migration],
+    }));
+    mocks.loadPluginManifestRegistry.mockReturnValue({
+      plugins: [{ id: "demo", rootDir, channels: [], providers: [] }],
+      diagnostics: [],
+    });
+    expect(await listPluginDoctorStateMigrationEntries({ pluginIds: [] })).toEqual([]);
+    expect(await listPluginDoctorPreflightRules({ pluginIds: ["unrelated"] })).toEqual([]);
+    expect(mocks.createJiti).not.toHaveBeenCalled();
+    const options = { pluginIds: ["demo"] };
+    expect(await listPluginDoctorPreflightRules(options)).toEqual([rule]);
+    expect(await listPluginDoctorStateMigrationEntries(options)).toEqual([
+      { pluginId: "demo", migration },
+    ]);
+    expect(migration.detectLegacyState).not.toHaveBeenCalled();
+    expect(migration.migrateLegacyState).not.toHaveBeenCalled();
   });
 
   it("preserves source artifact precedence across root and dist candidates", () => {
@@ -246,7 +304,7 @@ describe("doctor-contract-registry module loader", () => {
     ]);
   });
 
-  it("loads config-derived session-store agent IDs from doctor contract modules", () => {
+  it("loads config-derived session-store agent IDs from doctor contract modules", async () => {
     const pluginRoot = makeTempDir();
     fs.writeFileSync(
       path.join(pluginRoot, "doctor-contract-api.cjs"),
@@ -259,7 +317,7 @@ describe("doctor-contract-registry module loader", () => {
     });
 
     expect(
-      listPluginDoctorSessionStoreAgentIds({
+      await listPluginDoctorSessionStoreAgentIds({
         config: {
           plugins: { entries: { demo: { config: { agentId: "cards" } } } },
         },

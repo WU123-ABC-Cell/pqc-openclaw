@@ -2,6 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { safeRealpathSync } from "./path-safety.js";
 
 const CONTRACT_API_EXTENSIONS = [".js", ".mjs", ".cjs", ".ts", ".mts", ".cts"] as const;
 const CURRENT_MODULE_PATH = fileURLToPath(import.meta.url);
@@ -26,4 +27,18 @@ export function resolvePluginDoctorContractArtifactPath(rootDir: string): string
     }
   }
   return null;
+}
+
+/** Restrict host ESM resolution to direct, canonical TypeScript sources in this checkout. */
+export function isBundledDoctorSource(
+  extensionsRoot: string,
+  pluginRoot: string,
+  artifact: string,
+): boolean {
+  return (
+    path.dirname(pluginRoot) === extensionsRoot &&
+    path.dirname(artifact) === pluginRoot &&
+    artifact.endsWith(".ts") &&
+    safeRealpathSync(artifact) === artifact
+  );
 }

@@ -1,4 +1,5 @@
 // Loads plugin doctor contracts from manifest-owned metadata.
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
@@ -8,7 +9,10 @@ import type {
   OpenKeyedStoreOptions,
   PluginStateKeyedStore,
 } from "../plugin-state/plugin-state-store.js";
-import { resolvePluginDoctorContractArtifactPath } from "./doctor-contract-artifact.js";
+import {
+  isBundledDoctorSource,
+  resolvePluginDoctorContractArtifactPath,
+} from "./doctor-contract-artifact.js";
 import { pluginDoctorContractRegistryLoaderState } from "./doctor-contract-registry-loader-state.js";
 import type { DoctorSessionRouteStateOwner } from "./doctor-session-route-state-owner-types.js";
 import type { PluginManifestRegistry } from "./manifest-registry.js";
@@ -330,8 +334,8 @@ export function collectRelevantDoctorPluginIdsForTouchedPaths(params: {
 
 function loadPluginDoctorContractEntry(
   record: PluginManifestRegistryRecord,
+  contractSource = resolvePluginDoctorContractArtifactPath(record.rootDir),
 ): PluginDoctorContractEntry | null {
-  const contractSource = resolvePluginDoctorContractArtifactPath(record.rootDir);
   if (!contractSource) {
     return null;
   }
@@ -341,6 +345,13 @@ function loadPluginDoctorContractEntry(
   } catch {
     return null;
   }
+  return parseDoctorContract(record, mod);
+}
+
+function parseDoctorContract(
+  record: PluginManifestRegistryRecord,
+  mod: PluginDoctorContractModule,
+): PluginDoctorContractEntry | null {
   const rules = coerceLegacyConfigRules(
     (mod as { default?: PluginDoctorContractModule }).default?.legacyConfigRules ??
       mod.legacyConfigRules,
@@ -380,12 +391,12 @@ function loadPluginDoctorContractEntry(
   };
 }
 
-function resolvePluginDoctorContracts(params?: {
+function resolveDoctorRecords(params?: {
   config?: OpenClawConfig;
   workspaceDir?: string;
   env?: NodeJS.ProcessEnv;
   pluginIds?: readonly string[];
-}): PluginDoctorContractEntry[] {
+}): PluginManifestRegistryRecord[] {
   const env = params?.env ?? process.env;
   if (params?.pluginIds && params.pluginIds.length === 0) {
     return [];
@@ -398,7 +409,7 @@ function resolvePluginDoctorContracts(params?: {
     includeDisabled: true,
   });
 
-  const entries: PluginDoctorContractEntry[] = [];
+  const entries: PluginManifestRegistryRecord[] = [];
   const scopedPluginIds = params?.pluginIds ? new Set(params.pluginIds) : null;
   for (const record of manifestRegistry.plugins) {
     if (
@@ -411,6 +422,14 @@ function resolvePluginDoctorContracts(params?: {
     ) {
       continue;
     }
+    entries.push(record);
+  }
+  return entries;
+}
+
+function resolvePluginDoctorContracts(params?: Parameters<typeof resolveDoctorRecords>[0]) {
+  const entries: PluginDoctorContractEntry[] = [];
+  for (const record of resolveDoctorRecords(params)) {
     const entry = loadPluginDoctorContractEntry(record);
     if (entry) {
       entries.push(entry);
@@ -446,15 +465,15 @@ export function listPluginDoctorSessionRouteStateOwners(params?: {
 }
 
 /** Resolve plugin-owned agent IDs whose core session stores need migration. */
-export function listPluginDoctorSessionStoreAgentIds(params?: {
+export async function listPluginDoctorSessionStoreAgentIds(params?: {
   config?: OpenClawConfig;
   workspaceDir?: string;
   env?: NodeJS.ProcessEnv;
   pluginIds?: readonly string[];
-}): string[] {
+}): Promise<string[]> {
   const cfg = params?.config ?? {};
   const agentIds = new Set<string>();
-  for (const entry of resolvePluginDoctorContracts(params)) {
+  for (const entry of await resolveMigrationContracts(params)) {
     let resolved: readonly string[] | undefined;
     try {
       resolved = entry.resolveSessionStoreAgentIds?.({ cfg });
@@ -469,13 +488,66 @@ export function listPluginDoctorSessionStoreAgentIds(params?: {
   return [...agentIds].toSorted();
 }
 
-export function listPluginDoctorStateMigrationEntries(params?: {
-  config?: OpenClawConfig;
-  workspaceDir?: string;
-  env?: NodeJS.ProcessEnv;
-  pluginIds?: readonly string[];
-}): PluginDoctorStateMigrationEntry[] {
-  return resolvePluginDoctorContracts(params).flatMap((entry) =>
+// The source CLI already has an ESM TypeScript loader. Reuse it for the
+// checked-in migration contracts to avoid transforming the SDK graph again.
+function sourceExtensionRoot() {
+  if (
+    process.platform !== "linux" ||
+    process.arch !== "x64" ||
+    pluginDoctorContractRegistryLoaderState.moduleLoaderFactory ||
+    !import.meta.url.endsWith("/src/plugins/doctor-contract-registry.ts")
+  ) {
+    return undefined;
+  }
+  try {
+    if (
+      import.meta.resolve("openclaw/plugin-sdk/runtime-doctor") ===
+      new URL("../plugin-sdk/runtime-doctor.ts", import.meta.url).href
+    ) {
+      return fileURLToPath(new URL("../../extensions", import.meta.url));
+    }
+  } catch {
+    // No source SDK resolver in this host.
+  }
+  return undefined;
+}
+
+async function resolveMigrationContracts(params?: Parameters<typeof resolveDoctorRecords>[0]) {
+  const extensions = sourceExtensionRoot();
+  if (!extensions) {
+    return resolvePluginDoctorContracts(params);
+  }
+  const entries: PluginDoctorContractEntry[] = [];
+  for (const record of resolveDoctorRecords(params)) {
+    const file = resolvePluginDoctorContractArtifactPath(record.rootDir);
+    if (!file) {
+      continue;
+    }
+    let entry: PluginDoctorContractEntry | null;
+    if (record.origin === "bundled" && isBundledDoctorSource(extensions, record.rootDir, file)) {
+      // Propagate a failed built-in import. A skipped migration must not be checkpointed.
+      entry = parseDoctorContract(record, await import(pathToFileURL(file).href));
+    } else {
+      entry = loadPluginDoctorContractEntry(record, file);
+    }
+    if (entry) {
+      entries.push(entry);
+    }
+  }
+  return entries;
+}
+
+/** Resolve legacy rules without blocking source gateway startup on synchronous SDK transforms. */
+export async function listPluginDoctorPreflightRules(
+  params: Parameters<typeof resolveDoctorRecords>[0],
+) {
+  return (await resolveMigrationContracts(params)).flatMap((entry) => entry.rules);
+}
+
+export async function listPluginDoctorStateMigrationEntries(
+  params?: Parameters<typeof resolveDoctorRecords>[0],
+): Promise<PluginDoctorStateMigrationEntry[]> {
+  return (await resolveMigrationContracts(params)).flatMap((entry) =>
     entry.stateMigrations.map((migration) => ({
       pluginId: entry.pluginId,
       migration,

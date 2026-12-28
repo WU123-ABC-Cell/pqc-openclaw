@@ -12,6 +12,7 @@ import {
   collectRelevantDoctorPluginIds,
   collectRelevantDoctorPluginIdsForTouchedPaths,
   listPluginDoctorLegacyConfigRules,
+  listPluginDoctorPreflightRules,
 } from "../../../plugins/doctor-contract-registry.js";
 import type { PluginMetadataSnapshot } from "../../../plugins/plugin-metadata-snapshot.types.js";
 
@@ -26,16 +27,23 @@ function collectConfiguredChannelIds(raw: unknown): ReadonlySet<string> {
   return new Set(Object.keys(channels).filter((channelId) => channelId !== "defaults"));
 }
 
-function collectPluginLegacyConfigRules(
+function collectNonChannelPluginIds(
   raw: unknown,
   touchedPaths?: ReadonlyArray<ReadonlyArray<string>>,
-): LegacyConfigRule[] {
+): string[] {
   const channelIds = collectConfiguredChannelIds(raw);
-  const pluginIds = (
+  return (
     touchedPaths
       ? collectRelevantDoctorPluginIdsForTouchedPaths({ raw, touchedPaths })
       : collectRelevantDoctorPluginIds(raw)
   ).filter((pluginId) => !channelIds.has(pluginId));
+}
+
+function collectPluginLegacyConfigRules(
+  raw: unknown,
+  touchedPaths?: ReadonlyArray<ReadonlyArray<string>>,
+): LegacyConfigRule[] {
+  const pluginIds = collectNonChannelPluginIds(raw, touchedPaths);
   if (pluginIds.length === 0) {
     return [];
   }
@@ -59,17 +67,25 @@ export function findDoctorLegacyConfigIssues(
   );
 }
 
-export function addDoctorLegacyIssues(
+export async function addDoctorLegacyIssues(
   snapshot: ConfigFileSnapshot,
   pluginMetadataSnapshot?: PluginMetadataSnapshot,
-): ConfigFileSnapshot {
+): Promise<ConfigFileSnapshot> {
   if (!snapshot.exists) {
     return snapshot;
   }
   const resolvedRaw = snapshot.sourceConfig ?? snapshot.config ?? {};
-  const collect = () => {
+  const collect = async () => {
     const sourceRaw = snapshot.parsed ?? resolvedRaw;
-    const legacyIssues = findDoctorLegacyConfigIssues(resolvedRaw, sourceRaw);
+    const channelRules = collectChannelLegacyConfigRules(resolvedRaw);
+    const pluginIds = collectNonChannelPluginIds(resolvedRaw);
+    const pluginRules = pluginIds.length
+      ? await listPluginDoctorPreflightRules({ config: resolvedRaw, pluginIds })
+      : [];
+    const legacyIssues = findLegacyConfigIssues(resolvedRaw, sourceRaw, [
+      ...channelRules,
+      ...pluginRules,
+    ]);
     return legacyIssues.length === 0 ? snapshot : { ...snapshot, legacyIssues };
   };
   return pluginMetadataSnapshot
