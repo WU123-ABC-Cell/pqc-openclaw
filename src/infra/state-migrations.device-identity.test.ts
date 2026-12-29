@@ -588,7 +588,9 @@ it.each(["corrupt", "symlink", "hardlink"] as const)(
     const source = writeLegacy(stateDir, legacyNodeIdentity().value);
     const archivePath = `${source.path}.migrated`;
     const unrelatedPath = path.join(stateDir, "unrelated");
-    fs.writeFileSync(unrelatedPath, "unrelated bytes", { mode: 0o640 });
+    fs.writeFileSync(unrelatedPath, "unrelated bytes", { mode: 0o600 });
+    // Set a distinct mode even under umask 077 so an unintended chmod to 0600 is detectable.
+    fs.chmodSync(unrelatedPath, 0o640);
     archiveFault.beforeRead = () => {
       if (kind === "corrupt") {
         fs.writeFileSync(archivePath, "corrupt archive");
