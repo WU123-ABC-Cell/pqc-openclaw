@@ -32,7 +32,7 @@ function inspectPrimary(env: NodeJS.ProcessEnv) {
         sql.selectFrom("device_identities").selectAll().where("identity_key", "=", "primary"),
       );
       if (!row) {
-        return;
+        return undefined;
       }
       const legacy = verifiedLegacyPrimary(row);
       if (legacy) {

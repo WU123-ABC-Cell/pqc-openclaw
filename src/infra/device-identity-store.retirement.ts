@@ -24,7 +24,7 @@ export function verifiedLegacyPrimary(row: Row | undefined) {
     row.identity_key !== "primary" ||
     ![row.created_at_ms, row.updated_at_ms].every((ms) => Number.isSafeInteger(ms) && ms >= 0)
   ) {
-    return;
+    return undefined;
   }
   const source = {
     identity_key: row.identity_key,
@@ -48,7 +48,7 @@ export function verifiedLegacyPrimary(row: Row | undefined) {
       },
     )
   ) {
-    return;
+    return undefined;
   }
   const identity = normalizeLegacyDeviceIdentity({
     version: 1,
