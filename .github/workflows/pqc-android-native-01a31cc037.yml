@@ -1,0 +1,66 @@
+name: PQC Android client checks (01a31cc037)
+on:
+  push:
+    branches: [review/native-clients-01a31cc037]
+
+permissions:
+  contents: read
+
+env:
+  PRODUCT_SHA: 01a31cc0376ee3bb1a40032329506e0c159a87c4
+
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [PlayDebug, ThirdPartyDebug]
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          ref: ${{ env.PRODUCT_SHA }}
+          persist-credentials: false
+      - name: Verify Android source
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "PRODUCT_SHA=$(git rev-parse HEAD)"
+          test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
+      - uses: ./.github/actions/setup-android-toolchain
+      - uses: ./.github/actions/setup-node-env
+        with:
+          node-version: "24.16.0"
+          install-bun: "false"
+      - name: Exercise identity, token storage, payload and reconnect behavior
+        shell: bash
+        env:
+          VARIANT: ${{ matrix.variant }}
+        working-directory: apps/android
+        run: |
+          set -euo pipefail
+          task="test${VARIANT}UnitTest"
+          ./gradlew --no-daemon ":app:$task" \
+            --tests ai.openclaw.app.gateway.DeviceIdentityStoreTest \
+            --tests ai.openclaw.app.gateway.DeviceAuthStoreTest \
+            --tests ai.openclaw.app.gateway.DeviceAuthPayloadTest \
+            --tests ai.openclaw.app.gateway.GatewaySessionReconnectTest
+          test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
+          python3 - "app/build/test-results/$task" <<'PY'
+          from pathlib import Path
+          import sys
+          from xml.etree import ElementTree
+          total = 0
+          for suite in ("DeviceIdentityStoreTest", "DeviceAuthStoreTest", "DeviceAuthPayloadTest", "GatewaySessionReconnectTest"):
+              name = "ai.openclaw.app.gateway." + suite
+              report = ElementTree.parse(Path(sys.argv[1]) / f"TEST-{name}.xml").getroot()
+              tests = report.findall("testcase")
+              if not tests or len(tests) != int(report.attrib["tests"]) or any(
+                  int(report.attrib[key]) != 0 for key in ("failures", "errors", "skipped")
+              ) or any(t.get("classname") != name for t in tests) or any(report.findall(f"testcase/{tag}") for tag in ("failure", "error", "skipped")):
+                  raise SystemExit(f"Missing, failed or skipped cases in {suite}")
+              total += len(tests)
+              print(f"{suite}={len(tests)}")
+          print(f"ANDROID_TESTS_PASSED={total}")
+          PY
