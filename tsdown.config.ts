@@ -234,7 +234,11 @@ function shouldNeverBundleDependency(id: string): boolean {
   });
 }
 
-function shouldAlwaysBundleDependency(id: string): boolean {
+function shouldAlwaysBundleDependency(id: string, importer?: string): boolean {
+  // The HTML parser and serializer use different entities majors than the root runtime.
+  if (id === "entities" || id.startsWith("entities/")) {
+    return /[/\\]node_modules[/\\](?:htmlparser2|dom-serializer)[/\\]/u.test(importer ?? "");
+  }
   return (
     id === "openclaw/plugin-sdk/ssrf-runtime-internal" ||
     id === "@openclaw/fs-safe" ||
@@ -250,6 +254,8 @@ function shouldAlwaysBundleDependency(id: string): boolean {
       "@openclaw/workboard-contract",
     ].includes(id) ||
     id.startsWith("@openclaw/acp-core/") ||
+    // Keep the lazy HTML parser on the audited workspace graph in npm installs.
+    id === "linkedom" ||
     id === "zod" ||
     id.startsWith("zod/")
   );

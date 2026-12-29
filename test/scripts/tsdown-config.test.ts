@@ -24,6 +24,22 @@ describe("tsdown config", () => {
     },
   );
 
+  it("bundles the readability parser with its own entity codecs", () => {
+    const runtime = configs.find((entry) => entry.name === TSDOWN_UNIFIED_CONFIG_GROUP);
+    const bundle = runtime?.deps?.alwaysBundle;
+    if (typeof bundle !== "function") {
+      throw new Error("Expected a runtime dependency bundling policy");
+    }
+    expect(bundle("linkedom", undefined)).toBe(true);
+    expect(bundle("entities/decode", "/app/node_modules/htmlparser2/dist/esm/Tokenizer.js")).toBe(
+      true,
+    );
+    expect(bundle("entities", String.raw`C:\app\node_modules\dom-serializer\dist\index.js`)).toBe(
+      true,
+    );
+    expect(bundle("entities", "/app/src/markdown.ts")).toBe(false);
+  });
+
   it("isolates runtime output from bounded declaration-only graphs", () => {
     const packageConfigs = configs.filter((entry) => entry.name === TSDOWN_PACKAGE_CONFIG_GROUP);
     const unifiedRuntimeConfig = configs.find(

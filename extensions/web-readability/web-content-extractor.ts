@@ -29,12 +29,11 @@ const HTML_VOID_TAGS = new Set([
 ]);
 
 const READABILITY_MODULE = "@mozilla/readability";
-const LINKEDOM_MODULE = "linkedom";
 
 const loadReadabilityDeps = createLazyRuntimeModule(() =>
   Promise.all([
     import(READABILITY_MODULE) as Promise<typeof import("@mozilla/readability")>,
-    import(LINKEDOM_MODULE) as Promise<typeof import("linkedom")>,
+    import("linkedom"),
   ]),
 );
 

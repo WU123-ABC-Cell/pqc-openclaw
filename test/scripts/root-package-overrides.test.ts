@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import YAML from "yaml";
 
 type RootPackageManifest = {
+  devDependencies?: Record<string, string>;
   dependencies?: Record<string, string>;
   overrides?: Record<string, string>;
 };
@@ -51,6 +52,15 @@ describe("root package override guardrails", () => {
     expect(manifest.dependencies).not.toHaveProperty(packageName);
     expect(npmOverride).toBeUndefined();
     expect(pnpmWorkspace.overrides).not.toHaveProperty(packageName);
+  });
+
+  it("keeps the bundled readability parser out of downstream npm resolution", () => {
+    // npm consumers do not inherit the workspace override for htmlparser2's domutils.
+    const manifest = readRootManifest();
+    const plugin = readPackageManifest("extensions/web-readability/package.json");
+    expect(plugin.dependencies?.linkedom).toBeDefined();
+    expect(manifest.devDependencies?.linkedom).toBe(plugin.dependencies?.linkedom);
+    expect(manifest.dependencies).not.toHaveProperty("linkedom");
   });
 
   it("pins the node-domexception alias exactly in pnpm override metadata", () => {
