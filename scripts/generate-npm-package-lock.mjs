@@ -310,7 +310,14 @@ function resolvePnpmLockOverridePlan(lockfile) {
       if (!multiVersionPackageNames.has(dependencyName)) {
         continue;
       }
-      const version = exactVersionFromOverrideSpec(String(dependencySpec));
+      // Peer-qualified pnpm references name snapshots, not npm version specs.
+      const spec = String(dependencySpec);
+      const childKey = `${dependencyName}@${spec}`;
+      const version = exactVersionFromOverrideSpec(
+        spec.endsWith(")") && Object.hasOwn(lockfile.snapshots, childKey)
+          ? parsePnpmPackageKey(childKey)?.version
+          : spec,
+      );
       if (!version || !versionsByName.get(dependencyName)?.has(version)) {
         continue;
       }

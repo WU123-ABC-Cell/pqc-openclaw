@@ -163,6 +163,35 @@ describe("generate-npm-package-lock", () => {
     expect(pnpmLockOverrideVersionForVersions(new Set(["3.972.39", "4.0.0"]))).toBeNull();
   });
 
+  it("keeps peer-qualified dependency versions scoped to their locked parent", () => {
+    const plan = resolvePnpmLockOverridePlan({
+      packages: {
+        "https-proxy-agent@5.0.1": {},
+        "https-proxy-agent@7.0.6": {},
+      },
+      snapshots: {
+        "axios@1.22.0(debug@4.4.3(supports-color@10.2.2))": {
+          dependencies: { "https-proxy-agent": "5.0.1(supports-color@10.2.2)" },
+        },
+        "gaxios@7.3.0": {
+          dependencies: { "https-proxy-agent": "7.0.6(debug@4.4.3(supports-color@10.2.2))" },
+        },
+        "https-proxy-agent@5.0.1(supports-color@10.2.2)": {},
+        "https-proxy-agent@7.0.6(debug@4.4.3(supports-color@10.2.2))": {},
+        "missing@1.0.0": {
+          dependencies: { "https-proxy-agent": "5.0.1(supports-color@9.0.0)" },
+        },
+      },
+    });
+
+    expect(plan.scopedVersionOverrides).toEqual({
+      "axios@1.22.0": { "https-proxy-agent": "5.0.1" },
+      "gaxios@7.3.0": { "https-proxy-agent": "7.0.6" },
+    });
+    expect(plan.versionOverrides).not.toHaveProperty("https-proxy-agent");
+    expect(exactVersionFromOverrideSpec("5.0.1(supports-color@10.2.2)")).toBeNull();
+  });
+
   it("uses scoped forks unless peer contexts conflict under one parent", () => {
     const plan = resolvePnpmLockOverridePlan({
       packages: {
