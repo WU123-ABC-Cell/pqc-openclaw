@@ -10930,13 +10930,13 @@ extension NodeAppModel {
 }
 
 extension NodeAppModel {
-    // Only a typed node role upgrade can keep the existing operator socket for a
-    // read-only check. Other pairing problems still require explicit recovery.
     private func pauseForNodePairing(
         error: Error,
         context: NodeGatewayLoopContext,
         options: GatewayConnectOptions) async
     {
+        // Only a typed node role upgrade can keep the existing operator socket for a
+        // read-only check. Other pairing problems still require explicit recovery.
         let generation = self.gatewayConnectGeneration
         let gatewayID = options.deviceAuthGatewayID ?? context.stableID
         let isCurrent = {
