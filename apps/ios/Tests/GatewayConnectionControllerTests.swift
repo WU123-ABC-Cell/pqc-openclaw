@@ -170,6 +170,97 @@ private func waitUntil(
 }
 
 @Suite(.serialized) struct GatewayReconnectErrorRetentionTests {
+    private func nodeRefusal(
+        code: GatewayConnectAuthDetailCode = .pairingRequired,
+        reason: String = "role-upgrade",
+        requestID: String? = "req-a",
+        deviceID: String? = "device-a") -> GatewayConnectAuthError
+    {
+        var refusal = GatewayConnectAuthError(
+            message: "Connect refused",
+            detailCodeRaw: code.rawValue,
+            canRetryWithDeviceToken: false,
+            requestId: requestID,
+            detailsReason: reason)
+        refusal.pendingNodeRoleDeviceID = deviceID
+        return refusal
+    }
+
+    @Test @MainActor func `only a locally bound node role request can be observed`() {
+        #expect(NodeRoleApproval(self.nodeRefusal(code: .authTokenMismatch)) == nil)
+        #expect(NodeRoleApproval(self.nodeRefusal(reason: "scope-upgrade")) == nil)
+        #expect(NodeRoleApproval(self.nodeRefusal(requestID: " ")) == nil)
+        #expect(NodeRoleApproval(self.nodeRefusal(deviceID: nil)) == nil)
+    }
+
+    @Test @MainActor func `pending node waits for a paired record on the same device`() async throws {
+        let approval = try #require(NodeRoleApproval(self.nodeRefusal()))
+        var attempts = 0
+        let granted = await approval.waitForGrant(
+            isCurrent: { true },
+            describe: {
+                attempts += 1
+                if attempts == 1 {
+                    throw GatewayResponseError(
+                        method: "node.describe",
+                        code: "INVALID_REQUEST",
+                        message: "unknown nodeId",
+                        details: nil)
+                }
+                return Data(#"{"nodeId":"device-a","paired":true}"#.utf8)
+            },
+            sleep: { _ in })
+        #expect(granted)
+        #expect(attempts == 2)
+    }
+
+    @Test @MainActor func `stale or untrusted approval replies cannot resume`() async throws {
+        let approval = try #require(NodeRoleApproval(self.nodeRefusal()))
+        for payload in [#"{"nodeId":"device-b","paired":true}"#, #"{"paired":true}"#] {
+            let granted = await approval.waitForGrant(
+                isCurrent: { true },
+                describe: { Data(payload.utf8) },
+                sleep: { _ in })
+            #expect(!granted)
+        }
+        var current = true
+        let stale = await approval.waitForGrant(
+            isCurrent: { current },
+            describe: {
+                current = false
+                return Data(#"{"nodeId":"device-a","paired":true}"#.utf8)
+            },
+            sleep: { _ in })
+        #expect(!stale)
+    }
+
+    @Test @MainActor func `observation is bounded and stops on a denied read`() async throws {
+        let approval = try #require(NodeRoleApproval(self.nodeRefusal()))
+        var attempts = 0
+        let expired = await approval.waitForGrant(
+            isCurrent: { true },
+            describe: {
+                attempts += 1
+                return Data(#"{"nodeId":"device-a","paired":false}"#.utf8)
+            },
+            sleep: { _ in })
+        #expect(!expired)
+        #expect(attempts == 10)
+        let denied = await approval.waitForGrant(
+            isCurrent: { true },
+            describe: {
+                attempts += 1
+                throw GatewayResponseError(
+                    method: "node.describe",
+                    code: "INVALID_REQUEST",
+                    message: "missing scope",
+                    details: nil)
+            },
+            sleep: { _ in })
+        #expect(!denied)
+        #expect(attempts == 11)
+    }
+
     @Test @MainActor func `retained display problem does not control next retry`() {
         let appModel = NodeAppModel()
         defer { appModel.disconnectGateway() }

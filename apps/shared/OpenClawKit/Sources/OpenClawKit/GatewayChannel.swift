@@ -868,7 +868,7 @@ extension GatewayChannelActor {
             let clientMaxProtocol = gatewayIntValue(details["clientMaxProtocol"]?.value)
             let expectedProtocol = gatewayIntValue(details["expectedProtocol"]?.value)
             let minimumProbeProtocol = gatewayIntValue(details["minimumProbeProtocol"]?.value)
-            throw GatewayConnectAuthError(
+            var refusal = GatewayConnectAuthError(
                 message: msg,
                 detailCodeRaw: detailCode,
                 canRetryWithDeviceToken: canRetryWithDeviceToken,
@@ -887,6 +887,13 @@ extension GatewayChannelActor {
                 clientMaxProtocol: clientMaxProtocol,
                 expectedProtocol: expectedProtocol,
                 minimumProbeProtocol: minimumProbeProtocol)
+            if role == "node", refusal.detail == .pairingRequired, reason == "role-upgrade",
+               let identity, (details["deviceId"]?.value as? String) == identity.deviceId,
+               (details["requestedRole"]?.value as? String) == role
+            {
+                refusal.pendingNodeRoleDeviceID = identity.deviceId
+            }
+            throw refusal
         }
         guard let payload = res.payload else {
             throw NSError(

@@ -382,9 +382,9 @@ final class NodeAppModel {
     var gatewayRemoteAddress: String?
     var connectedGatewayID: String?
     var gatewayAutoReconnectEnabled: Bool = true
-    // When the gateway requires pairing approval, we pause reconnect churn and show a stable UX.
-    // Reconnect loops (both our own and the underlying WebSocket watchdog) can otherwise generate
-    // multiple pending requests and cause the onboarding UI to "flip-flop".
+    @ObservationIgnored private var lastResumedNodeRequestID: String?
+    // Pause both reconnect loops to keep a single pending request. Only a
+    // confirmed grant on the existing operator route can trigger one restart.
     var gatewayPairingPaused: Bool = false
     var gatewayPairingRequestId: String?
     // Bumped on every non-nil assignment, including re-reports of an equal problem;
@@ -4854,7 +4854,7 @@ extension NodeAppModel {
             case .stop:
                 break gatewayLoop
             case .stopPreservingStatus:
-                // Pairing owns its status until explicit recovery.
+                // Keep pairing status until recovery starts a fresh route.
                 return
             }
         }
@@ -5019,11 +5019,11 @@ extension NodeAppModel {
         GatewayDiagnostics.log("gateway connect error: \(error.localizedDescription)")
 
         if problem?.needsPairingApproval == true {
-            // Stop both watchdogs so pairing keeps one stable request and remediation surface.
-            self.operatorGatewayTask?.cancel()
-            self.operatorGatewayTask = nil
-            await self.operatorGateway.disconnect()
-            await self.nodeGateway.disconnect()
+            // Never repeat the refused connect just to check for approval.
+            await self.pauseForNodePairing(
+                error: error,
+                context: context,
+                options: state.options)
             return .stopPreservingStatus
         }
         guard problem?.pauseReconnect != true else {
@@ -10926,6 +10926,72 @@ extension NodeAppModel {
         self.operatorGatewayProblem = nil
         self.clearGatewayConnectionProblem()
         self.setGatewayConnectionProgress(reconnecting: false)
+    }
+}
+
+extension NodeAppModel {
+    // Only a typed node role upgrade can keep the existing operator socket for a
+    // read-only check. Other pairing problems still require explicit recovery.
+    private func pauseForNodePairing(
+        error: Error,
+        context: NodeGatewayLoopContext,
+        options: GatewayConnectOptions) async
+    {
+        let generation = self.gatewayConnectGeneration
+        let gatewayID = options.deviceAuthGatewayID ?? context.stableID
+        let isCurrent = {
+            !Task.isCancelled && self.gatewayConnectGeneration == generation &&
+                self.isCurrentGatewayRoute(generation: context.routeGeneration, stableID: context.stableID)
+        }
+        await self.nodeGateway.disconnect()
+        guard isCurrent() else { return }
+        if let refusal = error as? GatewayConnectAuthError,
+           let approval = NodeRoleApproval(refusal),
+           options.role == "node", options.deviceIdentityProfile == .primary,
+           self.lastResumedNodeRequestID != approval.requestID,
+           self.operatorGatewayTask != nil
+        {
+            let waiting = {
+                isCurrent() && self.gatewayPairingPaused && !self.isBackgrounded &&
+                    self.gatewayPairingRequestId == approval.requestID &&
+                    self.nodeGatewayProblem?.kind == .pairingRoleUpgradeRequired &&
+                    self.operatorGatewayProblem == nil && !self.hasGatewaySessionResetInFlight
+            }
+            // The operator and node handshakes race. Give the in-flight operator
+            // time to finish, but never open a new connection to check approval.
+            for _ in 0..<10 {
+                guard waiting(), !self.operatorConnected else { break }
+                try? await Task.sleep(for: .seconds(1))
+            }
+            if waiting(), self.operatorConnected,
+               let route = await self.operatorGateway.currentRoute(ifGatewayID: gatewayID),
+               await approval.waitForGrant(
+                   isCurrent: { waiting() && self.operatorConnected },
+                   describe: {
+                       try await self.operatorGateway.request(
+                           method: "node.describe",
+                           params: ["nodeId": .init(approval.deviceID)],
+                           timeoutMs: 4000,
+                           ifCurrentRoute: route)
+                   })
+            {
+                // Reset waits for the old node task. Schedule it outside that
+                // task to avoid joining ourselves, then recheck every owner.
+                Task { @MainActor in
+                    guard await self.operatorGateway.currentRoute(ifGatewayID: gatewayID) == route,
+                          waiting(), self.operatorConnected
+                    else { return }
+                    self.lastResumedNodeRequestID = approval.requestID
+                    self.gatewayAutoReconnectEnabled = true
+                    await self.restartGatewaySessionsAfterForegroundStaleConnection()
+                }
+                return
+            }
+        }
+        guard isCurrent(), self.gatewayPairingPaused else { return }
+        self.operatorGatewayTask?.cancel()
+        self.operatorGatewayTask = nil
+        await self.operatorGateway.disconnect()
     }
 }
 

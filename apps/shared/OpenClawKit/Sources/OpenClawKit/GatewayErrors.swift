@@ -149,6 +149,9 @@ public struct GatewayConnectAuthError: LocalizedError, Sendable {
             minimumProbeProtocol: minimumProbeProtocol)
     }
 
+    /// Populated only for a role upgrade matching this signed node handshake.
+    public internal(set) var pendingNodeRoleDeviceID: String?
+
     private static func trimmedOrNil(_ value: String?) -> String? {
         let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return trimmed.isEmpty ? nil : trimmed
