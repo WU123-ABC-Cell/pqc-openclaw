@@ -1,4 +1,4 @@
-name: PQC macOS native identity and retry (ac1955af54)
+name: PQC macOS native identity and retry (3a69d2d544)
 on:
   push:
     branches: [review/ios-approval-proof-ac1955af54]
@@ -7,7 +7,7 @@ permissions:
   contents: read
 
 env:
-  PRODUCT_SHA: ac1955af54091758d10dad9aab63b41f64032600
+  PRODUCT_SHA: 3a69d2d54470d8bdd8364cbb8fea7aec454547b7
 
 jobs:
   identity:
