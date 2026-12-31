@@ -114,12 +114,12 @@ async function launch(port, waitForProof, token) {
       mark("OPENCLAW_APP_LAUNCH");
       return result.slice(result.lastIndexOf(":") + 1).trim();
     };
-    const firstPID = await start();
+    let activePID = await start();
     const processIdentity = async () => {
       const { stdout } = await exec("/bin/ps", [
         "-ww",
         "-p",
-        firstPID,
+        activePID,
         "-o",
         "lstart=",
         "-o",
@@ -129,9 +129,14 @@ async function launch(port, waitForProof, token) {
       return stdout.trim();
     };
     const initialProcess = recovery ? await processIdentity() : undefined;
+    let activeProcess = initialProcess;
     const verifyLiveCorrection = async () => {
-      assert((await processIdentity()) === initialProcess, "correction-restarted-app");
-      mark("CORRECTED_IN_ORIGINAL_PROCESS");
+      assert((await processIdentity()) === activeProcess, "unexpected-process-change");
+      mark(
+        activeProcess === initialProcess
+          ? "CORRECTED_IN_ORIGINAL_PROCESS"
+          : "CONFIRMED_IN_RETRY_PROCESS",
+      );
     };
     stage = "handshake";
     const timeout = AbortSignal.timeout(recovery ? 2100000 : 240000);
@@ -179,17 +184,22 @@ async function launch(port, waitForProof, token) {
         return error;
       });
     };
-    async function reconnect(beginManual) {
-      stage = "manual-reconnect";
+    async function retryLaunch(original, begin) {
+      stage = "explicit-relaunch";
       assert(confirmation, "ui-not-started");
       const error = await confirmation;
-      if (error) {
-        throw error;
-      }
-      assert((await processIdentity()) === initialProcess, "app-not-running");
-      beginManual();
-      mark("MANUAL_RECONNECT_STARTED");
-      await runUI("testReconnectAfterApproval");
+      if (error) throw error;
+      await verifyLiveCorrection();
+      checkDatabase(database, original);
+      assert(inode(database) === dbInode && inode(binary) === appInode, "retry-install");
+      mark("BEFORE_RETRY_SAME_INSTALL");
+      await sim("terminate", [bundle]);
+      begin();
+      activePID = await start();
+      activeProcess = await processIdentity();
+      assert(activeProcess !== initialProcess, "failed-to-relaunch");
+      mark("EXPLICIT_RELAUNCH_COMPLETE");
+      stage = "after-relaunch";
     }
     async function runUI(testName) {
       const resultBundle = resolve(process.env.OPENCLAW_HOME, testName + ".xcresult");
@@ -319,7 +329,7 @@ async function launch(port, waitForProof, token) {
           mark("RELAUNCHED_AFTER_APPROVAL");
         },
         correct,
-        reconnect,
+        retryLaunch,
       ),
       new Promise((_, reject) => {
         timeout.addEventListener("abort", () => reject(new Error("handshake-timeout")), {

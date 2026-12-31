@@ -8,6 +8,7 @@ import { createRequire } from "node:module";
 import { createConnection, createServer } from "node:net";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { handleDecision, verifyRequest, waitForSession } from "./approval-cases.mjs";
 import { orderedConnect } from "./ordered-connect.mjs";
 import { retryWindow } from "./retry-window.mjs";
 
@@ -119,6 +120,7 @@ function trackSession(verify, pass, fail, mark, expected, route) {
         stamp("SHARED_TOKEN_SENT");
       }
       device = { role, id: proof.id, publicKey: proof.publicKey, scopes: scopes ?? [] };
+      expected.watch?.connect(role);
       route?.identify(role);
       sample = expected.window?.observe(device, expected.reject);
       connectId = frame.id;
@@ -182,6 +184,15 @@ function trackSession(verify, pass, fail, mark, expected, route) {
       ["node.protocolFeatures.update", "node.pending.pull"].includes(frame.method)
     ) {
       pending.set(frame.id, frame.method);
+    } else if (
+      hello &&
+      fromApp &&
+      frame.type === "req" &&
+      (operator
+        ? frame.method === "node.describe" && frame.params?.nodeId === device.id
+        : frame.method === "node.operatorPairing.status")
+    ) {
+      expected.watch?.read();
     } else if (hello && !fromApp && frame.type === "res" && pending.has(frame.id)) {
       const method = pending.get(frame.id);
       pending.delete(frame.id);
@@ -245,9 +256,7 @@ export async function withGateway(run, mark, scenario = "none") {
   const { resolveDeviceSignaturePayloadVersion } = await product(
     "src/gateway/server/ws-connection/handshake-auth-helpers.ts",
   );
-  const { getPairedDevice, listDevicePairing, approveDevicePairing } = await product(
-    "src/infra/device-pairing.ts",
-  );
+  const { getPairedDevice, listDevicePairing } = await product("src/infra/device-pairing.ts");
   const { deriveDeviceIdFromPublicKey } = await product("src/infra/device-identity.ts");
   const gateway = await startGatewayServer(port, {
     host,
@@ -255,7 +264,34 @@ export async function withGateway(run, mark, scenario = "none") {
     controlUiEnabled: false,
     sidecarStartup: "defer",
   });
+  const { callGateway } = await product("src/gateway/call.ts");
+  const admin = (method, params) =>
+    callGateway({
+      url: "ws://" + host + ":" + port,
+      token: auth.token,
+      method,
+      params,
+      scopes: ["operator.admin"],
+      timeoutMs: 30000,
+    });
   const sockets = new Set();
+  let offline = false;
+  let waiting = false;
+  let reads = 0;
+  let blocked = 0;
+  const observed = Promise.withResolvers();
+  const watch = {
+    connect(role) {
+      if (waiting && role !== process.env.FIRST_ROLE) fail("unrequested-retry");
+    },
+    read() {
+      reads++;
+      if (reads === 1) {
+        mark("OBSERVER_READ");
+        observed.resolve(true);
+      }
+    },
+  };
   let proof = Promise.withResolvers();
   proof.promise.catch(() => {});
   let failure;
@@ -288,6 +324,11 @@ export async function withGateway(run, mark, scenario = "none") {
     roles.clear();
   };
   const bridge = createServer((app) => {
+    if (offline) {
+      blocked++;
+      app.destroy();
+      return;
+    }
     const phase = expected;
     const upstream = createConnection({ host, port });
     for (const socket of [app, upstream]) {
@@ -318,11 +359,14 @@ export async function withGateway(run, mark, scenario = "none") {
     upstream.pipe(app);
   });
   try {
+    assert(recovery, "recovery-required");
+    await admin("device.pair.list", {});
+    mark("ADMIN_RPC_READY");
     const appPort = await listen(bridge);
     mark("REAL_GATEWAY_LOOPBACK");
     await run(
       appPort,
-      async (restart, correct, reconnect) => {
+      async (restart, correct, retryLaunch) => {
         let result = await proof.promise;
         if (recovery) {
           assert(result.rejected && expected.reject);
@@ -331,56 +375,103 @@ export async function withGateway(run, mark, scenario = "none") {
           mark("WRONG_TOKEN_UNPAIRED");
           await correct(result, () => {
             nextPhase(auth.token, orderedConnect(process.env.FIRST_ROLE, mark));
+            expected.watch = watch;
             return auth.token;
           });
           result = await proof.promise;
         }
         if (result.requestId) {
-          // Only the second signed role of the disposable same-key simulator
-          // can be approved. Never source administrator scopes from the peer.
-          const addingOperator = result.role === "operator";
-          const first = addingOperator ? "node" : "operator";
-          const expectedScopes = addingOperator
-            ? [
-                "operator.read",
-                "operator.write",
-                "operator.talk.secrets",
-                "operator.admin",
-                "operator.approvals",
-                "operator.questions",
-              ].sort()
-            : [];
-          assert(
-            (scenario === "correct" || recovery) &&
-              (!recovery || first === process.env.FIRST_ROLE) &&
-              deriveDeviceIdFromPublicKey(result.publicKey) === result.id,
-            "unexpected-order",
-          );
-          const paired = await getPairedDevice(result.id);
-          const { pending } = await listDevicePairing();
-          const request = pending.find((entry) => entry.requestId === result.requestId);
-          assert(
-            paired?.publicKey === result.publicKey &&
-              paired.roles?.includes(first) &&
-              !paired.tokens?.[result.role] &&
-              request?.deviceId === result.id &&
-              request.publicKey === result.publicKey &&
-              request.clientId === "openclaw-ios" &&
-              request.role === result.role &&
-              !request.roles?.some((r) => r !== result.role),
-            "unexpected-role-request",
-          );
-          assert.deepEqual([...result.scopes].sort(), expectedScopes, "signed-scopes");
-          assert.deepEqual([...(request.scopes ?? [])].sort(), expectedScopes, "pending-scopes");
-          const approved = await approveDevicePairing(result.requestId, {
-            callerScopes: expectedScopes,
-          });
-          assert(
-            approved?.status === "approved" && approved.device.deviceId === result.id,
-            "approval",
-          );
-          mark(addingOperator ? "OPERATOR_ROLE_APPROVED" : "NODE_ROLE_APPROVED");
           const original = result;
+          const first = process.env.FIRST_ROLE;
+          const variant = process.env.APPROVAL_CASE;
+          const verify = async (current) => {
+            if (failure) throw failure;
+            assert(deriveDeviceIdFromPublicKey(current.publicKey) === current.id, "device-key");
+            const { pending } = await listDevicePairing();
+            const paired = await getPairedDevice(current.id);
+            verifyRequest({ result: current, original, first, paired, pending });
+          };
+          const checkRejected = async () => {
+            if (failure) throw failure;
+            const { pending } = await listDevicePairing();
+            const paired = await getPairedDevice(original.id);
+            assert(
+              !pending.some(
+                (e) => e.deviceId === original.id || e.requestId === original.requestId,
+              ) &&
+                paired?.publicKey === original.publicKey &&
+                paired.roles?.includes(first) &&
+                paired.tokens?.[first] &&
+                !paired.tokens[first].revokedAtMs &&
+                !paired.roles?.includes(original.role) &&
+                !paired.tokens?.[original.role],
+              "reject-state",
+            );
+          };
+          waiting = true;
+          await handleDecision({
+            variant,
+            original,
+            verify,
+            checkRejected,
+            mark,
+            decide: async (action, current) => {
+              await verify(current);
+              if (action === "approve") {
+                waiting = false;
+                nextPhase(auth.token);
+              }
+              const decision = await admin("device.pair." + action, {
+                requestId: current.requestId,
+              });
+              assert(
+                decision.requestId === current.requestId &&
+                  (action === "approve" ? decision.device?.deviceId : decision.deviceId) ===
+                    current.id,
+                "decision-target",
+              );
+              if (action === "approve") {
+                const paired = await getPairedDevice(current.id);
+                assert(
+                  paired?.publicKey === original.publicKey &&
+                    ["node", "operator"].every(
+                      (role) => paired.tokens?.[role] && !paired.tokens[role].revokedAtMs,
+                    ),
+                  "missing-approved-role",
+                );
+              }
+            },
+            restartRequest: async () => {
+              await retryLaunch(original, () => {
+                waiting = false;
+                nextPhase(auth.token);
+                mark("EXPLICIT_FRESH_REQUEST");
+              });
+              const fresh = await waitForSession(proof.promise, 180000);
+              assert(fresh, "fresh-request-timeout");
+              waiting = true;
+              return fresh;
+            },
+            interrupt: async () => {
+              assert(await waitForSession(observed.promise, 60000), "observer-not-started");
+              assert(sockets.size >= 2, "no-live-sockets");
+              offline = true;
+              const open = [...sockets];
+              const closed = open.map(
+                (socket) => new Promise((resolve) => socket.once("close", resolve)),
+              );
+              for (const socket of open) socket.destroy();
+              await Promise.all(closed);
+              assert(sockets.size === 0, "transport-open");
+              mark("TRANSPORT_CLOSED");
+            },
+            restore: () => {
+              assert(offline && sockets.size === 0, "connection-during-outage");
+              offline = false;
+              writeSync(3, "IOS_BLOCKED_SOCKETS=" + blocked + "\n");
+            },
+          });
+          writeSync(3, "IOS_OBSERVER_READS=" + reads + "\n");
           const approvedSession = async () => {
             const session = await proof.promise;
             assert(
@@ -393,36 +484,21 @@ export async function withGateway(run, mark, scenario = "none") {
             return session;
           };
           if (recovery) {
-            // Discard all pre-approval connections. No second tap or restart
-            // may supply either grant for this phase.
-            nextPhase(auth.token);
             mark("WAITING_FOR_LIVE_APPROVAL_RESUME");
-            let timer;
-            let live;
-            try {
-              live = await Promise.race([
-                approvedSession(),
-                new Promise((finish) => {
-                  timer = setTimeout(() => finish(null), 180000);
-                }),
-              ]);
-            } finally {
-              clearTimeout(timer);
-            }
+            let live = await waitForSession(approvedSession(), 180000);
             if (live) {
               mark("AUTO_APPROVAL_RESUMED");
             } else {
-              // Keep the negative observation separate from manual recovery.
-              // Only sockets opened in the explicit reconnect phase can prove it.
-              writeSync(3, "IOS_LIVE_AUTO_RESUME=NOT_OBSERVED_180S\n");
-              await reconnect(() => nextPhase(auth.token));
-              const deadline = setTimeout(() => fail("manual-resume-timeout"), 180000);
-              try {
-                live = await approvedSession();
-                mark("MANUAL_APPROVAL_RESUMED");
-              } finally {
-                clearTimeout(deadline);
-              }
+              mark("NO_AUTO_RESUME_180S");
+              assert(variant === "offline", "automatic-resume-timeout");
+              // Do not count a late autonomous reconnect as a UI result.
+              await retryLaunch(original, () => {
+                nextPhase(auth.token);
+                mark("EXPLICIT_OFFLINE_RELAUNCH");
+              });
+              live = await waitForSession(approvedSession(), 180000);
+              assert(live, "offline-relaunch-timeout");
+              mark("RECOVERED_BY_RELAUNCH");
             }
             mark(
               live.method === "node.pending.pull" ? "LIVE_PENDING_PULL" : "LIVE_FEATURES_UPDATE",

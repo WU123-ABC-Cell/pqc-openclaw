@@ -1,0 +1,108 @@
+// Test-only decisions for one disposable simulator and its private Gateway.
+import assert from "node:assert/strict";
+import { setTimeout as sleep } from "node:timers/promises";
+
+export function verifyRequest({ result, original, first, paired, pending }) {
+  assert(["node", "operator"].includes(first), "order");
+  const role = first === "node" ? "operator" : "node";
+  assert(
+    result.id === original.id &&
+      result.publicKey === original.publicKey &&
+      result.role === role &&
+      result.requestId,
+    "same-app-request",
+  );
+  assert(
+    paired?.publicKey === result.publicKey &&
+      paired.roles?.includes(first) &&
+      paired.tokens?.[first] &&
+      !paired.tokens[first].revokedAtMs &&
+      !paired.tokens?.[role],
+    "prior-grant",
+  );
+  const entries = pending.filter((entry) => entry.deviceId === result.id);
+  const request = entries[0];
+  assert(
+    entries.length === 1 &&
+      request.requestId === result.requestId &&
+      request.publicKey === result.publicKey &&
+      request.clientId === "openclaw-ios" &&
+      request.role === role &&
+      !request.roles?.some((value) => value !== role),
+    "pending-request",
+  );
+  const scopes =
+    role === "operator"
+      ? [
+          "operator.read",
+          "operator.write",
+          "operator.talk.secrets",
+          "operator.admin",
+          "operator.approvals",
+          "operator.questions",
+        ].sort()
+      : [];
+  assert.deepEqual([...result.scopes].sort(), scopes, "signed-scopes");
+  assert.deepEqual([...(request.scopes ?? [])].sort(), scopes, "pending-scopes");
+}
+
+export async function waitForSession(session, timeout) {
+  const stop = new AbortController();
+  try {
+    return await Promise.race([session, sleep(timeout, null, { signal: stop.signal })]);
+  } finally {
+    stop.abort();
+  }
+}
+
+export async function handleDecision({
+  variant,
+  original,
+  verify,
+  decide,
+  checkRejected,
+  restartRequest,
+  interrupt,
+  restore,
+  mark,
+  delay = sleep,
+}) {
+  let result = original;
+  await verify(original);
+  switch (variant) {
+    case "delay":
+      mark("DELAY_STARTED");
+      await delay(45000);
+      await verify(original);
+      mark("SAME_PENDING_AFTER_45S");
+      break;
+    case "reject":
+      await decide("reject", original);
+      mark("REJECTION_CONFIRMED");
+      await checkRejected();
+      await delay(150000);
+      await checkRejected();
+      mark("NO_REGRANT_OR_REQUEST_150S");
+      result = await restartRequest();
+      assert(result.requestId && result.requestId !== original.requestId, "reused-rejected-id");
+      await verify(result);
+      mark("DISTINCT_REQUEST_SAME_IDENTITY");
+      break;
+    case "offline":
+      await interrupt();
+      mark("OFFLINE_PENDING");
+      await delay(6000);
+      await verify(original);
+      break;
+    default:
+      throw new Error("unsupported-approval-case");
+  }
+  await decide("approve", result);
+  mark(result.role === "operator" ? "OPERATOR_ROLE_APPROVED" : "NODE_ROLE_APPROVED");
+  if (variant === "offline") {
+    mark("APPROVED_WHILE_OFFLINE");
+    await delay(6000);
+    restore();
+    mark("NETWORK_RESTORED");
+  }
+}

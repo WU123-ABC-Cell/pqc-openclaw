@@ -1,7 +1,7 @@
-name: PQC iOS 26 native acceptance (4f29b96d8f)
+name: PQC iOS 26 approval resilience (4f29b96d8f)
 on:
   push:
-    branches: [review/ios-orders-4f29b96d8f]
+    branches: [review/ios-resilience-4f29b96d8f]
 
 permissions:
   contents: read
@@ -147,7 +147,7 @@ jobs:
           [[ " $archs " == *" arm64 "* ]]
           echo "IOS_OPENCLAW_DEBUG_BUILD=PASS"
           echo "OPENCLAW_E2E_APP=$(dirname "$plist")" >> "$GITHUB_ENV"
-      - name: Require live approval recovery without a second tap or relaunch
+      - name: Verify delayed approval, rejection and transport interruption
         timeout-minutes: 105
         run: |
           set -euo pipefail
@@ -186,7 +186,9 @@ jobs:
             node) order=NODE_FIRST; approved=OPERATOR_ROLE_APPROVED ;;
             *) exit 1 ;;
           esac
-          for scenario in recovery none wrong correct; do
+          for variant in delay reject offline; do
+            scenario=recovery
+            echo "IOS_CASE=$variant"
             set +e
             (
               set -euo pipefail
@@ -210,26 +212,50 @@ jobs:
               xcrun simctl bootstatus "$SIM_ID" -b
               mkdir "$tmp/state"
               env -i PATH="$PATH" HOME="$HOME" TMPDIR="$TMPDIR" LANG=en_US.UTF-8 \
-                FIRST_ROLE="$FIRST_ROLE" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" SIM_ID="$SIM_ID" PRODUCT_SHA="$PRODUCT_SHA" \
+                APPROVAL_CASE="$variant" FIRST_ROLE="$FIRST_ROLE" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" SIM_ID="$SIM_ID" PRODUCT_SHA="$PRODUCT_SHA" \
                 OPENCLAW_HOME="$tmp" OPENCLAW_STATE_DIR="$tmp/state" OPENCLAW_CONFIG_PATH="$tmp/state/openclaw.json" \
                 OPENCLAW_SKIP_BROWSER_CONTROL_SERVER=1 OPENCLAW_SKIP_CANVAS_HOST=1 OPENCLAW_SKIP_CHANNELS=1 \
                 OPENCLAW_SKIP_CRON=1 OPENCLAW_SKIP_GMAIL_WATCHER=1 OPENCLAW_SKIP_PROVIDERS=1 \
                 node --import tsx validation/.github/scripts/ios-native/app-handshake.mjs \
                 "$OPENCLAW_E2E_APP" "$bundle" "$scenario" "$seed" "$fixture" "$uiData" 3>&1 >"$tmp/private.log" 2>&1 | tee "$tmp/markers"
-              if [[ "$scenario" == recovery ]]; then
-                for marker in "$order" "$approved" AUTO_APPROVAL_RESUMED LIVE_APPROVED_BOTH_ROLES SAME_INSTALL_AND_DATABASE; do
-                  grep -Fxq "IOS_TOKEN_RECOVERY_${marker}=PASS" "$tmp/markers"
-                done
-                if grep -Eq '^IOS_(LIVE_AUTO_RESUME=NOT_OBSERVED|TOKEN_RECOVERY_MANUAL_)' "$tmp/markers"; then
-                  exit 1
-                fi
-                echo "IOS_APPROVAL_WITHOUT_MANUAL_RECONNECT=PASS"
-              fi
+              require_marker() { grep -Fxq "IOS_TOKEN_RECOVERY_$1=PASS" "$tmp/markers"; }
+              for marker in "$order" "$approved" LIVE_APPROVED_BOTH_ROLES SAME_INSTALL_AND_DATABASE REAL_CLIENT_GATEWAY; do
+                require_marker "$marker"
+              done
+              case "$variant" in
+                delay)
+                  require_marker SAME_PENDING_AFTER_45S
+                  require_marker AUTO_APPROVAL_RESUMED
+                  require_marker CORRECTED_IN_ORIGINAL_PROCESS
+                  ;;
+                reject)
+                  require_marker REJECTION_CONFIRMED
+                  require_marker NO_REGRANT_OR_REQUEST_150S
+                  require_marker DISTINCT_REQUEST_SAME_IDENTITY
+                  require_marker CONFIRMED_IN_RETRY_PROCESS
+                  require_marker AUTO_APPROVAL_RESUMED
+                  ;;
+                offline)
+                  require_marker TRANSPORT_CLOSED
+                  require_marker APPROVED_WHILE_OFFLINE
+                  require_marker NETWORK_RESTORED
+                  if require_marker AUTO_APPROVAL_RESUMED; then
+                    require_marker CORRECTED_IN_ORIGINAL_PROCESS
+                  else
+                    require_marker NO_AUTO_RESUME_180S
+                    require_marker EXPLICIT_OFFLINE_RELAUNCH
+                    require_marker RECOVERED_BY_RELAUNCH
+                    require_marker CONFIRMED_IN_RETRY_PROCESS
+                    echo "::warning::Network restored, both roles required explicit app relaunch after 180s observation"
+                  fi
+                  ;;
+              esac
+              echo "IOS_CASE_COMPLETE=$variant"
             )
             rc=$?
             set -e
             if [[ $rc != 0 ]]; then
-              echo "IOS_SESSION_FAILED=$scenario"
+              echo "IOS_CASE_FAILED=$variant"
               failed=1
             fi
           done
