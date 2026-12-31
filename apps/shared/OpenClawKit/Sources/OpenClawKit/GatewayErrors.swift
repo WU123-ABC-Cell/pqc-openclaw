@@ -152,6 +152,9 @@ public struct GatewayConnectAuthError: LocalizedError, Sendable {
     /// Populated only for a role upgrade matching this signed node handshake.
     public internal(set) var pendingNodeRoleDeviceID: String?
 
+    /// Bound to this signed operator handshake when only the node was paired.
+    public internal(set) var pendingOperatorRoleDeviceID: String?
+
     private static func trimmedOrNil(_ value: String?) -> String? {
         let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return trimmed.isEmpty ? nil : trimmed

@@ -7,10 +7,11 @@ struct NodeRoleApproval {
     let deviceID: String
     let requestID: String
 
-    init?(_ refusal: GatewayConnectAuthError) {
+    init?(_ refusal: GatewayConnectAuthError, pendingOperator: Bool = false) {
+        let boundID = pendingOperator ? refusal.pendingOperatorRoleDeviceID : refusal.pendingNodeRoleDeviceID
         guard refusal.detail == .pairingRequired,
               refusal.detailsReason == "role-upgrade",
-              let deviceID = refusal.pendingNodeRoleDeviceID,
+              let deviceID = boundID,
               let requestID = refusal.requestId
         else { return nil }
         self.deviceID = deviceID
@@ -22,10 +23,10 @@ struct NodeRoleApproval {
         let paired: Bool
     }
 
-    /// The operator callback and socket admission can finish in either order.
+    /// The observer callback and socket admission can finish in either order.
     /// Only acquire an existing route. Never replace it after the first read.
     @MainActor
-    func waitForOperatorRoute<Route: Sendable>(
+    func waitForObserverRoute<Route: Sendable>(
         isCurrent: () -> Bool,
         currentRoute: @MainActor () async -> Route?,
         sleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) async -> Route?
@@ -53,7 +54,7 @@ struct NodeRoleApproval {
         sleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) async -> Bool
     {
         // Keep the same ten-read cap, including timeouts. Leave room for
-        // operator admission and a fresh handshake after a slow read.
+        // observer admission and a fresh handshake after a slow read.
         for delay in [2, 4, 8, 12, 12, 12, 12, 12, 12, 12] {
             guard !Task.isCancelled, isCurrent() else { return false }
             do {

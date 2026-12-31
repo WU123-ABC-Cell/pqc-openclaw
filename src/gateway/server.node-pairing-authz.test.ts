@@ -3,7 +3,11 @@
 import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { WebSocket } from "ws";
 import type { HelloOk } from "../../packages/gateway-protocol/src/index.js";
-import { getPairedDevice, listDevicePairing } from "../infra/device-pairing.js";
+import {
+  approveDevicePairing,
+  getPairedDevice,
+  listDevicePairing,
+} from "../infra/device-pairing.js";
 import { NODE_MCP_TOOLS_CALL_COMMAND } from "../infra/node-commands.js";
 import { approveNodePairing, listNodePairing, requestNodePairing } from "../infra/node-pairing.js";
 import { resolveNodeIdFromNodeList } from "../shared/node-resolve.js";
@@ -25,6 +29,7 @@ import {
 import { connectGatewayClient } from "./test-helpers.e2e.js";
 import {
   connectOk,
+  connectReq,
   installGatewayTestHooks,
   rpcReq,
   startServerWithClient,
@@ -718,6 +723,88 @@ describe("gateway node pairing authorization", () => {
   });
 
   describeWithGatewayServer("paired node reconnects", (getStarted) => {
+    test.each(["operator", "node"] as const)("iOS dual session with %s first", async (first) => {
+      const { identityPath, identity, publicKey } = loadDeviceIdentity("ios-first-" + first);
+      const scopes = [
+        "operator.read",
+        "operator.write",
+        "operator.talk.secrets",
+        "operator.admin",
+        "operator.approvals",
+        "operator.questions",
+      ];
+      const connect = (ws: WebSocket, role: string) =>
+        connectReq(ws, {
+          role,
+          scopes: role === "operator" ? scopes : [],
+          token: "secret",
+          deviceIdentityPath: identityPath,
+          client: {
+            id: GATEWAY_CLIENT_NAMES.IOS_APP,
+            version: "1.0.0",
+            platform: "iOS",
+            mode: role === "operator" ? GATEWAY_CLIENT_MODES.UI : GATEWAY_CLIENT_MODES.NODE,
+          },
+        });
+      const one = await openTrackedWs(getStarted().port);
+      const two = await openTrackedWs(getStarted().port);
+      try {
+        const granted = await connect(one, first);
+        expect(granted.error).toBeUndefined();
+        expect(granted.ok).toBe(true);
+        const second = first === "operator" ? "node" : "operator";
+        const denied = await connect(two, second);
+        const pending = (await listDevicePairing()).pending.find(
+          (p) => p.deviceId === identity.deviceId,
+        );
+        const reason = "role-upgrade";
+        expect(denied.ok).toBe(false);
+        const beforeApproval = await getPairedDevice(identity.deviceId);
+        expect(beforeApproval?.tokens?.[second]).toBeUndefined();
+        expect(pending).toMatchObject({
+          role: second,
+          publicKey,
+          scopes: second === "node" ? [] : scopes,
+        });
+        expect(denied.error?.details).toMatchObject({
+          code: "PAIRING_REQUIRED",
+          reason,
+          requestId: pending?.requestId,
+          requestedRole: second,
+          deviceId: identity.deviceId,
+          approvedRoles: [first],
+        });
+        const status = "node.operatorPairing.status";
+        if (first === "node") {
+          expect((await rpcReq(one, status, { nodeId: "other" })).ok).toBe(false);
+          expect((await rpcReq(one, status, {})).payload).toEqual({
+            nodeId: identity.deviceId,
+            paired: false,
+          });
+        } else {
+          expect((await rpcReq(one, status, {})).ok).toBe(false);
+        }
+        const approved = await approveDevicePairing(pending?.requestId ?? "", {
+          callerScopes: scopes,
+        });
+        expect(approved?.status).toBe("approved");
+        if (first === "node") {
+          expect((await rpcReq(one, status, {})).payload).toEqual({
+            nodeId: identity.deviceId,
+            paired: true,
+          });
+        }
+        const retry = await openTrackedWs(getStarted().port);
+        try {
+          expect((await connect(retry, second)).ok).toBe(true);
+        } finally {
+          retry.close();
+        }
+      } finally {
+        one.close();
+        two.close();
+      }
+    });
     test("withholds plugin surface URLs until the node capability is approved", async () => {
       // The shared Gateway harness disables Canvas startup; expose its descriptor
       // so this handshake test exercises production capability issuance.

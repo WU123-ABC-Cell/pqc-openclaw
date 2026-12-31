@@ -887,11 +887,18 @@ extension GatewayChannelActor {
                 clientMaxProtocol: clientMaxProtocol,
                 expectedProtocol: expectedProtocol,
                 minimumProbeProtocol: minimumProbeProtocol)
-            if role == "node", refusal.detail == .pairingRequired, reason == "role-upgrade",
+            if refusal.detail == .pairingRequired, reason == "role-upgrade",
                let identity, (details["deviceId"]?.value as? String) == identity.deviceId,
                (details["requestedRole"]?.value as? String) == role
             {
-                refusal.pendingNodeRoleDeviceID = identity.deviceId
+                if role == "node" {
+                    refusal.pendingNodeRoleDeviceID = identity.deviceId
+                } else if role == "operator",
+                          let roles = details["approvedRoles"]?.value as? [ProtoAnyCodable],
+                          roles.count == 1, roles.first?.value as? String == "node"
+                {
+                    refusal.pendingOperatorRoleDeviceID = identity.deviceId
+                }
             }
             throw refusal
         }

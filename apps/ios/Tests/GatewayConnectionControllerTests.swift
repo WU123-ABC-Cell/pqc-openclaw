@@ -193,10 +193,22 @@ private func waitUntil(
         #expect(NodeRoleApproval(self.nodeRefusal(deviceID: nil)) == nil)
     }
 
+    @Test @MainActor func `operator approval requires its own signed role upgrade`() {
+        let node = self.nodeRefusal()
+        #expect(NodeRoleApproval(node, pendingOperator: true) == nil)
+        var refusal = self.nodeRefusal(deviceID: nil)
+        refusal.pendingOperatorRoleDeviceID = "device-a"
+        #expect(NodeRoleApproval(refusal) == nil)
+        #expect(NodeRoleApproval(refusal, pendingOperator: true)?.deviceID == "device-a")
+        var scope = self.nodeRefusal(reason: "scope-upgrade", deviceID: nil)
+        scope.pendingOperatorRoleDeviceID = "device-a"
+        #expect(NodeRoleApproval(scope, pendingOperator: true) == nil)
+    }
+
     @Test @MainActor func `approval waits for a late operator socket without starting a connection`() async throws {
         let approval = try #require(NodeRoleApproval(self.nodeRefusal()))
         var elapsed = 0
-        let route = await approval.waitForOperatorRoute(
+        let route = await approval.waitForObserverRoute(
             isCurrent: { true },
             currentRoute: { elapsed >= 12 ? "original" : nil },
             sleep: { delay in
@@ -210,7 +222,7 @@ private func waitUntil(
     @Test @MainActor func `operator admission stops on replacement or expiry`() async throws {
         let approval = try #require(NodeRoleApproval(self.nodeRefusal()))
         var current = true
-        let stale = await approval.waitForOperatorRoute(
+        let stale = await approval.waitForObserverRoute(
             isCurrent: { current },
             currentRoute: {
                 current = false
@@ -219,7 +231,7 @@ private func waitUntil(
             sleep: { _ in })
         #expect(stale == nil)
         var sleeps = 0
-        let expired: String? = await approval.waitForOperatorRoute(
+        let expired: String? = await approval.waitForObserverRoute(
             isCurrent: { true },
             currentRoute: { nil },
             sleep: { _ in sleeps += 1 })

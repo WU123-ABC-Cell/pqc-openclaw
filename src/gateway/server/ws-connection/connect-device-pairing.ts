@@ -27,7 +27,7 @@ import {
   resolveBootstrapProfileScopesForRoles,
 } from "../../../shared/device-bootstrap-profile.js";
 import { roleScopesAllow } from "../../../shared/operator-scope-compat.js";
-import { isBrowserCopilotClient } from "../../../utils/message-channel.js";
+import { GATEWAY_CLIENT_NAMES, isBrowserCopilotClient } from "../../../utils/message-channel.js";
 import { pruneSupersededSilentPairingsAfterApproval } from "../../device-pairing-prune.js";
 import { shouldAutoApproveNodePairingFromTrustedCidrs } from "../../node-pairing-auto-approve.js";
 import { normalizeChromeExtensionOrigin } from "../../origin-check.js";
@@ -249,7 +249,17 @@ export async function authorizeGatewayConnectDevice(
         });
       };
       const allowSilentExistingNonOperatorPairing = !(existingPairedDevice && role !== "operator");
+      // The two iOS sockets share one identity. When the node wins, do not
+      // issue an operator token silently and then request the very same scopes
+      // again against the pre-upgrade snapshot. Approve the addition once.
+      const addingIosOperator =
+        reason === "role-upgrade" &&
+        connectParams.client.id === GATEWAY_CLIENT_NAMES.IOS_APP &&
+        role === "operator" &&
+        existingPairedDevice &&
+        hasEffectivePairedDeviceRole(existingPairedDevice, "node");
       const allowSilentLocalPairing =
+        !addingIosOperator &&
         allowSilentExistingNonOperatorPairing &&
         shouldAllowSilentLocalPairing({
           autoApproveLocal: configSnapshot.gateway?.nodes?.pairing?.autoApproveLocal,

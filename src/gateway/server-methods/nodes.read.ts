@@ -9,7 +9,12 @@ import {
   validateNodeSkillsUpdateParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { listDevicePairing, resolveNodePairingState } from "../../infra/device-pairing.js";
+import {
+  getPairedDevice,
+  listDevicePairing,
+  resolveEffectiveOperatorDeviceIdentity,
+  resolveNodePairingState,
+} from "../../infra/device-pairing.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { projectNodePairing } from "../../infra/node-pairing.js";
 import { resolveLocalNodeId } from "../../node-host/local-id.js";
@@ -215,6 +220,50 @@ export function refreshConnectedNodeSurfaceCaches(params: {
 }
 
 export const nodeReadHandlers: GatewayRequestHandlers = {
+  // A node admitted before its operator can observe its own grant only.
+  // Never expose the pairing list, requested scopes, or a credential.
+  "node.operatorPairing.status": async ({ params, respond, client, context }) => {
+    if (!validateNodeListParams(params)) {
+      respondInvalidParams({
+        respond,
+        method: "node.operatorPairing.status",
+        validator: validateNodeListParams,
+      });
+      return;
+    }
+    const nodeId = nodeReadCallerDeviceId(client);
+    if (!nodeId || client?.connect?.role !== "node" || !client.connId) {
+      respond(
+        false,
+        undefined,
+        errorShape(ErrorCodes.INVALID_REQUEST, "authenticated node required"),
+      );
+      return;
+    }
+    await respondUnavailableOnThrow(respond, async () => {
+      const device = await getPairedDevice(nodeId);
+      const session = context.nodeRegistry.get(nodeId);
+      if (
+        !device ||
+        device.deviceId !== nodeId ||
+        !session?.pairingIdentity ||
+        session.connId !== client.connId ||
+        session.pairingIdentity !== resolveNodePairingState(device)?.identity.key
+      ) {
+        respond(
+          false,
+          undefined,
+          errorShape(ErrorCodes.INVALID_REQUEST, "current node pairing required"),
+        );
+        return;
+      }
+      respond(
+        true,
+        { nodeId, paired: Boolean(resolveEffectiveOperatorDeviceIdentity(device)) },
+        undefined,
+      );
+    });
+  },
   "node.list": async ({ params, respond, client, context }) => {
     if (!validateNodeListParams(params)) {
       respondInvalidParams({
