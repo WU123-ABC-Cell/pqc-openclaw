@@ -39,6 +39,7 @@ public actor GatewayChannelActor {
     private var lastTick: Date?
     private var tickIntervalMs: Double = 30000
     private var lastAuthSource: GatewayAuthSource = .none
+    private var signedDevice: (generation: UInt64, id: String)?
     private var lastAuthBinding: (generation: UInt64, binding: GatewayAuthBinding)?
     private let decoder = JSONDecoder()
     private let encoder = JSONEncoder()
@@ -509,6 +510,7 @@ public actor GatewayChannelActor {
                 nonce: connectNonce)
             {
                 params["device"] = ProtoAnyCodable(device)
+                self.signedDevice = (connectionGeneration, identity.deviceId)
             }
         }
 
@@ -1373,6 +1375,11 @@ extension GatewayChannelActor {
             task: task,
             connectionGeneration: expectedGeneration,
             onResponse: onResponse)
+    }
+
+    func matchesSignedDevice(_ deviceID: String, generation: UInt64) -> Bool {
+        self.currentConnectionGeneration() == generation &&
+            self.signedDevice?.generation == generation && self.signedDevice?.id == deviceID
     }
 
     /// The generation is usable as a lease only while its socket is live.

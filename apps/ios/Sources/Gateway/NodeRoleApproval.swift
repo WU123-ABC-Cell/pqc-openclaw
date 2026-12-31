@@ -24,7 +24,7 @@ struct NodeRoleApproval {
     }
 
     /// The observer callback and socket admission can finish in either order.
-    /// Only acquire an existing route. Never replace it after the first read.
+    /// Acquire the first live route without starting a connection.
     @MainActor
     func waitForObserverRoute<Route: Sendable>(
         isCurrent: () -> Bool,
@@ -47,10 +47,48 @@ struct NodeRoleApproval {
         return nil
     }
 
+    /// Only the existing channel may reconnect. An outage consumes the same
+    /// bounded observation budget. Never carry a response across sockets.
+    @MainActor
+    func approvedRoute<Route: Equatable & Sendable>(
+        isCurrent: () -> Bool,
+        currentRoute: @MainActor (Route?) async -> Route?,
+        describe: @MainActor (Route) async throws -> Data,
+        sleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) async -> Route?
+    {
+        guard let initial = await self.waitForObserverRoute(
+            isCurrent: isCurrent,
+            currentRoute: { await currentRoute(nil) },
+            sleep: sleep)
+        else { return nil }
+
+        var confirmed: Route?
+        let granted = await self.waitForGrant(
+            isCurrent: isCurrent,
+            describe: {
+                guard let route = await currentRoute(initial) else { return nil }
+                guard !Task.isCancelled, isCurrent() else { return nil }
+                let data: Data
+                do {
+                    data = try await describe(route)
+                } catch let error as GatewayResponseError {
+                    throw error
+                } catch {
+                    guard await currentRoute(initial) == route else { return nil }
+                    throw error
+                }
+                guard await currentRoute(initial) == route else { return nil }
+                confirmed = route
+                return data
+            },
+            sleep: sleep)
+        return granted ? confirmed : nil
+    }
+
     @MainActor
     func waitForGrant(
         isCurrent: () -> Bool,
-        describe: () async throws -> Data,
+        describe: @MainActor () async throws -> Data?,
         sleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) async -> Bool
     {
         // Keep the same ten-read cap, including timeouts. Leave room for
@@ -62,10 +100,11 @@ struct NodeRoleApproval {
                 guard !Task.isCancelled, isCurrent() else { return false }
                 let result: Data
                 do {
-                    result = try await describe()
+                    guard let response = try await describe() else { continue }
+                    result = response
                 } catch where GatewayChannelActor.isRequestTimeout(error) {
                     // A deadline is not an approval. Recheck ownership before
-                    // the next read on the same authenticated socket.
+                    // the next read on a live, authenticated route.
                     continue
                 }
                 guard !Task.isCancelled, isCurrent() else { return false }

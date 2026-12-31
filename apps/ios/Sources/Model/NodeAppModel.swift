@@ -10966,23 +10966,23 @@ extension NodeAppModel {
                     problem?.kind == .pairingRoleUpgradeRequired && other == nil && !self.hasGatewaySessionResetInFlight
             }
             let connected = { pendingOperator ? self.gatewayConnected : self.operatorConnected }
-            let observerRoute = await approval.waitForObserverRoute(
+            let approvedRoute: GatewayNodeSessionRoute? = await approval.approvedRoute(
                 isCurrent: waiting,
-                currentRoute: { () -> GatewayNodeSessionRoute? in
+                currentRoute: { original in
                     guard connected() else { return nil }
-                    return await observer.currentRoute(ifGatewayID: gatewayID)
+                    return await observer.currentApprovalRoute(
+                        gatewayID: gatewayID,
+                        deviceID: approval.deviceID,
+                        continuing: original)
+                },
+                describe: { route in
+                    try await observer.request(
+                        method: pendingOperator ? "node.operatorPairing.status" : "node.describe",
+                        params: pendingOperator ? [:] : ["nodeId": .init(approval.deviceID)],
+                        timeoutMs: 4000,
+                        ifCurrentRoute: route)
                 })
-            if let route = observerRoute, connected(),
-               await approval.waitForGrant(
-                   isCurrent: { waiting() && connected() },
-                   describe: {
-                       try await observer.request(
-                           method: pendingOperator ? "node.operatorPairing.status" : "node.describe",
-                           params: pendingOperator ? [:] : ["nodeId": .init(approval.deviceID)],
-                           timeoutMs: 4000,
-                           ifCurrentRoute: route)
-                   })
-            {
+            if let route = approvedRoute {
                 // Reset joins the old tasks. Schedule it separately, then
                 // verify ownership again before either socket is replaced.
                 Task { @MainActor in

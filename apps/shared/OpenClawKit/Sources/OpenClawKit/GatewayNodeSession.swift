@@ -684,6 +684,23 @@ public actor GatewayNodeSession {
             socketGeneration: socketGeneration)
     }
 
+    /// A read-only approval observer may follow a transport reconnect within
+    /// this session, never a replacement channel, credential set or device.
+    public func currentApprovalRoute(
+        gatewayID: String,
+        deviceID: String,
+        continuing original: GatewayNodeSessionRoute?) async -> GatewayNodeSessionRoute?
+    {
+        guard let route = await self.currentRoute(ifGatewayID: gatewayID),
+              original == nil || original?.channelGeneration == route.channelGeneration,
+              self.connectOptions?.deviceIdentityProfile == .primary,
+              let channel,
+              await channel.matchesSignedDevice(deviceID, generation: route.socketGeneration),
+              self.channel === channel, self.isCurrentRoute(route)
+        else { return nil }
+        return route
+    }
+
     public func currentGatewayID(ifCurrentRoute route: GatewayNodeSessionRoute) -> String? {
         guard self.isCurrentRoute(route), self.channel != nil else { return nil }
         // iOS operator routes normalize this to the effective stable ID before connect.

@@ -239,6 +239,90 @@ private func waitUntil(
         #expect(sleeps == 20)
     }
 
+    @Test @MainActor func `approval resumes on an authenticated replacement socket in the same channel`() async throws {
+        let approval = try #require(NodeRoleApproval(self.nodeRefusal()))
+        var socket: Int? = 1
+        var checks = 0
+        var reads: [Int] = []
+        let route: Int? = await approval.approvedRoute(
+            isCurrent: { true },
+            currentRoute: { original in
+                #expect(original == nil || original == 1)
+                return socket
+            },
+            describe: { current in
+                reads.append(current)
+                if current == 1 {
+                    socket = nil
+                    throw URLError(.networkConnectionLost)
+                }
+                return Data(#"{"nodeId":"device-a","paired":true}"#.utf8)
+            },
+            sleep: { _ in
+                checks += 1
+                if checks == 4 { socket = 2 }
+            })
+        #expect(route == 2)
+        #expect(reads == [1, 2])
+        #expect(checks == 4)
+    }
+
+    @Test @MainActor func `a retired socket cannot authorize the new connection`() async throws {
+        let approval = try #require(NodeRoleApproval(self.nodeRefusal()))
+        var socket = 1
+        var reads = 0
+        let route: Int? = await approval.approvedRoute(
+            isCurrent: { true },
+            currentRoute: { _ in socket },
+            describe: { current in
+                reads += 1
+                if current == 1 {
+                    socket = 2
+                    return Data(#"{"nodeId":"device-a","paired":true}"#.utf8)
+                }
+                return Data(#"{"nodeId":"device-b","paired":true}"#.utf8)
+            },
+            sleep: { _ in })
+        #expect(route == nil)
+        #expect(reads == 2)
+    }
+
+    @Test @MainActor func `an unavailable observer cannot extend the read budget`() async throws {
+        let approval = try #require(NodeRoleApproval(self.nodeRefusal()))
+        var checks = 0
+        var reads = 0
+        let route: Int? = await approval.approvedRoute(
+            isCurrent: { true },
+            currentRoute: { original in original == nil ? 1 : nil },
+            describe: { _ in
+                reads += 1
+                return Data()
+            },
+            sleep: { _ in checks += 1 })
+        #expect(route == nil)
+        #expect(checks == 10)
+        #expect(reads == 0)
+    }
+
+    @Test @MainActor func `replacement during reacquisition cancels the pending read`() async throws {
+        let approval = try #require(NodeRoleApproval(self.nodeRefusal()))
+        var current = true
+        var reads = 0
+        let route: Int? = await approval.approvedRoute(
+            isCurrent: { current },
+            currentRoute: { original in
+                if original != nil { current = false }
+                return 1
+            },
+            describe: { _ in
+                reads += 1
+                return Data()
+            },
+            sleep: { _ in })
+        #expect(route == nil)
+        #expect(reads == 0)
+    }
+
     @Test @MainActor func `a local describe deadline still needs a matching paired response`() async throws {
         let approval = try #require(NodeRoleApproval(self.nodeRefusal()))
         var attempts = 0
