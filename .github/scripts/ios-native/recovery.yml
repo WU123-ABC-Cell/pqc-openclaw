@@ -1,0 +1,38 @@
+name: Recovery
+options:
+  deploymentTarget:
+    iOS: "26.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    GENERATE_INFOPLIST_FILE: YES
+    CURRENT_PROJECT_VERSION: "1"
+    MARKETING_VERSION: "1.0"
+targets:
+  RecoveryDriver:
+    type: application
+    platform: iOS
+    sources: [RecoveryDriver.swift]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.openclawtest.RecoveryDriver
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+  RecoveryUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [RecoveryUITests.swift, RecoveryTarget.swift]
+    dependencies:
+      - target: RecoveryDriver
+    settings:
+      base:
+        TEST_TARGET_NAME: RecoveryDriver
+        PRODUCT_BUNDLE_IDENTIFIER: org.openclawtest.RecoveryUITests
+schemes:
+  RecoveryUITests:
+    build:
+      targets:
+        RecoveryDriver: all
+        RecoveryUITests: [test]
+    test:
+      targets:
+        - RecoveryUITests
