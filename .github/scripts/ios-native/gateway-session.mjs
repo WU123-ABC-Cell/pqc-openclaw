@@ -78,6 +78,7 @@ function trackSession(verify, pass, fail, mark, expected, route) {
   let operator = false;
   const stamp = (name) => mark(operator ? "OPERATOR_" + name : name);
   const pending = new Map();
+  const approvalReads = new Set();
   const receive = (frame, fromApp) => {
     if (!fromApp && frame.type === "event" && frame.event === "connect.challenge") {
       assert(
@@ -193,6 +194,13 @@ function trackSession(verify, pass, fail, mark, expected, route) {
         : frame.method === "node.operatorPairing.status")
     ) {
       expected.watch?.read();
+      if (expected.restored && frame.id && device.role === process.env.FIRST_ROLE) {
+        approvalReads.add(frame.id);
+      }
+    } else if (hello && !fromApp && frame.type === "res" && approvalReads.delete(frame.id)) {
+      if (frame.ok && frame.payload?.nodeId === device.id && frame.payload.paired === true) {
+        expected.watch.confirm(expected);
+      }
     } else if (hello && !fromApp && frame.type === "res" && pending.has(frame.id)) {
       const method = pending.get(frame.id);
       pending.delete(frame.id);
@@ -280,9 +288,20 @@ export async function withGateway(run, mark, scenario = "none") {
   let reads = 0;
   let blocked = 0;
   const observed = Promise.withResolvers();
+  let rechecked = false;
   const watch = {
+    confirm(phase) {
+      if (phase !== expected || rechecked) return;
+      // Discard the observer grant. Both signed handshakes must begin after
+      // the positive read, on new connections and before any app relaunch.
+      expected = { ...expected, restored: false };
+      roles.clear();
+      rechecked = true;
+      mark("RESTORED_OBSERVER_CONFIRMED");
+    },
     connect(role) {
-      if (waiting && role !== process.env.FIRST_ROLE) fail("unrequested-retry");
+      if ((waiting || expected.restored) && role !== process.env.FIRST_ROLE)
+        fail("unrequested-retry");
     },
     read() {
       reads++;
@@ -318,7 +337,7 @@ export async function withGateway(run, mark, scenario = "none") {
     if (failure) {
       throw failure;
     }
-    expected = { ...expected, token: correctToken, reject: false, order };
+    expected = { ...expected, token: correctToken, reject: false, restored: false, order };
     proof = Promise.withResolvers();
     proof.promise.catch(() => {});
     roles.clear();
@@ -467,6 +486,7 @@ export async function withGateway(run, mark, scenario = "none") {
             },
             restore: () => {
               assert(offline && sockets.size === 0, "connection-during-outage");
+              expected.restored = true;
               offline = false;
               writeSync(3, "IOS_BLOCKED_SOCKETS=" + blocked + "\n");
             },
@@ -487,6 +507,7 @@ export async function withGateway(run, mark, scenario = "none") {
             mark("WAITING_FOR_LIVE_APPROVAL_RESUME");
             let live = await waitForSession(approvedSession(), 180000);
             if (live) {
+              if (variant === "offline") assert(rechecked, "missing-restored-read");
               mark("AUTO_APPROVAL_RESUMED");
             } else {
               mark("NO_AUTO_RESUME_180S");

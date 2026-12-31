@@ -1,4 +1,4 @@
-name: PQC iOS 26 approval resilience (4f29b96d8f)
+name: PQC iOS 26 approval resilience (9298986236)
 on:
   push:
     branches: [review/ios-resilience-4f29b96d8f]
@@ -7,7 +7,7 @@ permissions:
   contents: read
 
 env:
-  PRODUCT_SHA: 4f29b96d8f9d1fbf1f04063cb3f271ab25a42a99
+  PRODUCT_SHA: 92989862366c0534a27936fed6da722c0b6844e2
 
 jobs:
   ios:
@@ -186,7 +186,7 @@ jobs:
             node) order=NODE_FIRST; approved=OPERATOR_ROLE_APPROVED ;;
             *) exit 1 ;;
           esac
-          for variant in delay reject offline; do
+          for variant in offline delay reject; do
             scenario=recovery
             echo "IOS_CASE=$variant"
             set +e
@@ -239,14 +239,11 @@ jobs:
                   require_marker TRANSPORT_CLOSED
                   require_marker APPROVED_WHILE_OFFLINE
                   require_marker NETWORK_RESTORED
-                  if require_marker AUTO_APPROVAL_RESUMED; then
-                    require_marker CORRECTED_IN_ORIGINAL_PROCESS
-                  else
-                    require_marker NO_AUTO_RESUME_180S
-                    require_marker EXPLICIT_OFFLINE_RELAUNCH
-                    require_marker RECOVERED_BY_RELAUNCH
-                    require_marker CONFIRMED_IN_RETRY_PROCESS
-                    echo "::warning::Network restored, both roles required explicit app relaunch after 180s observation"
+                  require_marker RESTORED_OBSERVER_CONFIRMED
+                  require_marker AUTO_APPROVAL_RESUMED
+                  require_marker CORRECTED_IN_ORIGINAL_PROCESS
+                  if grep -Eq '^IOS_TOKEN_RECOVERY_(NO_AUTO_RESUME|EXPLICIT_OFFLINE_RELAUNCH|RECOVERED_BY_RELAUNCH)' "$tmp/markers"; then
+                    exit 1
                   fi
                   ;;
               esac
@@ -299,6 +296,6 @@ jobs:
           import json,sys
           r=json.load(sys.stdin)
           print("IOS_ORDER_TESTS_PASSED=" + str(r["passedTests"]))
-          assert r["passedTests"] >= 13 and not r["failedTests"] and not r["skippedTests"]'
+          assert r["passedTests"] >= 17 and not r["failedTests"] and not r["skippedTests"]'
           git diff --exit-code --quiet HEAD -- Sources Tests
           echo "IOS_RETRY_ORDER=PASS"
