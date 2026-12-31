@@ -1590,13 +1590,26 @@ extension GatewayChannelActor {
         }
     }
 
+    // Socket unavailability also uses Gateway/5. Keep the existing NSError contract
+    // while allowing read-only callers to distinguish a local request deadline.
+    private static let requestTimeoutKey = "OpenClaw.Gateway.RequestTimeout"
+
+    public static func isRequestTimeout(_ error: Error) -> Bool {
+        let failure = error as NSError
+        return failure.domain == "Gateway" && failure.code == 5 &&
+            failure.userInfo[self.requestTimeoutKey] as? Bool == true
+    }
+
+    static func requestTimeoutError(timeoutMs: Double) -> NSError {
+        NSError(domain: "Gateway", code: 5, userInfo: [
+            NSLocalizedDescriptionKey: "gateway request timed out after \(Int(timeoutMs))ms",
+            self.requestTimeoutKey: true,
+        ])
+    }
+
     private func timeoutRequest(id: String, timeoutMs: Double) async {
         guard let request = self.pending.removeValue(forKey: id) else { return }
-        let err = NSError(
-            domain: "Gateway",
-            code: 5,
-            userInfo: [NSLocalizedDescriptionKey: "gateway request timed out after \(Int(timeoutMs))ms"])
-        request.continuation.resume(throwing: err)
+        request.continuation.resume(throwing: Self.requestTimeoutError(timeoutMs: timeoutMs))
     }
 
     private func cancelRequest(id: String) {

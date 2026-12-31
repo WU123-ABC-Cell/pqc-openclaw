@@ -193,6 +193,95 @@ private func waitUntil(
         #expect(NodeRoleApproval(self.nodeRefusal(deviceID: nil)) == nil)
     }
 
+    @Test @MainActor func `approval waits for a late operator socket without starting a connection`() async throws {
+        let approval = try #require(NodeRoleApproval(self.nodeRefusal()))
+        var elapsed = 0
+        let route = await approval.waitForOperatorRoute(
+            isCurrent: { true },
+            currentRoute: { elapsed >= 12 ? "original" : nil },
+            sleep: { delay in
+                #expect(delay == .seconds(1))
+                elapsed += 1
+            })
+        #expect(route == "original")
+        #expect(elapsed == 12)
+    }
+
+    @Test @MainActor func `operator admission stops on replacement or expiry`() async throws {
+        let approval = try #require(NodeRoleApproval(self.nodeRefusal()))
+        var current = true
+        let stale = await approval.waitForOperatorRoute(
+            isCurrent: { current },
+            currentRoute: {
+                current = false
+                return "old"
+            },
+            sleep: { _ in })
+        #expect(stale == nil)
+        var sleeps = 0
+        let expired: String? = await approval.waitForOperatorRoute(
+            isCurrent: { true },
+            currentRoute: { nil },
+            sleep: { _ in sleeps += 1 })
+        #expect(expired == nil)
+        #expect(sleeps == 20)
+    }
+
+    @Test @MainActor func `a local describe deadline still needs a matching paired response`() async throws {
+        let approval = try #require(NodeRoleApproval(self.nodeRefusal()))
+        var attempts = 0
+        let granted = await approval.waitForGrant(
+            isCurrent: { true },
+            describe: {
+                attempts += 1
+                if attempts == 1 { throw GatewayChannelActor.requestTimeoutError(timeoutMs: 4000) }
+                if attempts == 2 { return Data(#"{"nodeId":"device-a","paired":false}"#.utf8) }
+                return Data(#"{"nodeId":"device-a","paired":true}"#.utf8)
+            },
+            sleep: { _ in })
+        #expect(granted)
+        #expect(attempts == 3)
+    }
+
+    @Test @MainActor func `only local deadlines retry and consume the same read budget`() async throws {
+        let approval = try #require(NodeRoleApproval(self.nodeRefusal()))
+        var attempts = 0
+        let exhausted = await approval.waitForGrant(
+            isCurrent: { true },
+            describe: {
+                attempts += 1
+                throw GatewayChannelActor.requestTimeoutError(timeoutMs: 4000)
+            },
+            sleep: { _ in })
+        #expect(!exhausted)
+        #expect(attempts == 10)
+        let unavailable = await approval.waitForGrant(
+            isCurrent: { true },
+            describe: {
+                attempts += 1
+                throw NSError(domain: "Gateway", code: 5)
+            },
+            sleep: { _ in })
+        #expect(!unavailable)
+        #expect(attempts == 11)
+    }
+
+    @Test @MainActor func `route loss during a timed out read stops approval checks`() async throws {
+        let approval = try #require(NodeRoleApproval(self.nodeRefusal()))
+        var current = true
+        var attempts = 0
+        let granted = await approval.waitForGrant(
+            isCurrent: { current },
+            describe: {
+                attempts += 1
+                current = false
+                throw GatewayChannelActor.requestTimeoutError(timeoutMs: 4000)
+            },
+            sleep: { _ in })
+        #expect(!granted)
+        #expect(attempts == 1)
+    }
+
     @Test @MainActor func `pending node waits for a paired record on the same device`() async throws {
         let approval = try #require(NodeRoleApproval(self.nodeRefusal()))
         var attempts = 0

@@ -10952,19 +10952,18 @@ extension NodeAppModel {
            self.operatorGatewayTask != nil
         {
             let waiting = {
-                isCurrent() && self.gatewayPairingPaused && !self.isBackgrounded &&
+                isCurrent() && self.operatorGatewayTask != nil && self.gatewayPairingPaused && !self.isBackgrounded &&
                     self.gatewayPairingRequestId == approval.requestID &&
                     self.nodeGatewayProblem?.kind == .pairingRoleUpgradeRequired &&
                     self.operatorGatewayProblem == nil && !self.hasGatewaySessionResetInFlight
             }
-            // The operator and node handshakes race. Give the in-flight operator
-            // time to finish, but never open a new connection to check approval.
-            for _ in 0..<10 {
-                guard waiting(), !self.operatorConnected else { break }
-                try? await Task.sleep(for: .seconds(1))
-            }
-            if waiting(), self.operatorConnected,
-               let route = await self.operatorGateway.currentRoute(ifGatewayID: gatewayID),
+            if let route = await approval.waitForOperatorRoute(
+                isCurrent: waiting,
+                currentRoute: { () -> GatewayNodeSessionRoute? in
+                    guard self.operatorConnected else { return nil }
+                    return await self.operatorGateway.currentRoute(ifGatewayID: gatewayID)
+                }),
+               self.operatorConnected,
                await approval.waitForGrant(
                    isCurrent: { waiting() && self.operatorConnected },
                    describe: {
