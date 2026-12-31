@@ -1590,8 +1590,8 @@ extension GatewayChannelActor {
         }
     }
 
-    // Socket unavailability also uses Gateway/5. Keep the existing NSError contract
-    // while allowing read-only callers to distinguish a local request deadline.
+    /// Socket unavailability also uses Gateway/5. Keep the existing NSError contract
+    /// while allowing read-only callers to distinguish a local request deadline.
     private static let requestTimeoutKey = "OpenClaw.Gateway.RequestTimeout"
 
     public static func isRequestTimeout(_ error: Error) -> Bool {

@@ -10957,13 +10957,13 @@ extension NodeAppModel {
                     self.nodeGatewayProblem?.kind == .pairingRoleUpgradeRequired &&
                     self.operatorGatewayProblem == nil && !self.hasGatewaySessionResetInFlight
             }
-            if let route = await approval.waitForOperatorRoute(
+            let operatorRoute = await approval.waitForOperatorRoute(
                 isCurrent: waiting,
                 currentRoute: { () -> GatewayNodeSessionRoute? in
                     guard self.operatorConnected else { return nil }
                     return await self.operatorGateway.currentRoute(ifGatewayID: gatewayID)
-                }),
-               self.operatorConnected,
+                })
+            if let route = operatorRoute, self.operatorConnected,
                await approval.waitForGrant(
                    isCurrent: { waiting() && self.operatorConnected },
                    describe: {
