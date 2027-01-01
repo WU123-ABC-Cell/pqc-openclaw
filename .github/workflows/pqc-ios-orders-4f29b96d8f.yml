@@ -1,4 +1,4 @@
-name: PQC iOS 26 request expiry and reapplication (9298986236)
+name: PQC iOS 26 request expiry and reapplication (3b545fd19f)
 on:
   push:
     branches: [review/ios-resilience-4f29b96d8f]
@@ -7,7 +7,7 @@ permissions:
   contents: read
 
 env:
-  PRODUCT_SHA: 92989862366c0534a27936fed6da722c0b6844e2
+  PRODUCT_SHA: 3b545fd19f0c5bf88d10a0a87e4825f915870a81
 
 jobs:
   ios:
@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        first: [node]
+        first: [operator, node]
     env:
       FIRST_ROLE: ${{ matrix.first }}
     runs-on: macos-26
@@ -312,6 +312,6 @@ jobs:
           import json,sys
           r=json.load(sys.stdin)
           print("IOS_ORDER_TESTS_PASSED=" + str(r["passedTests"]))
-          assert r["passedTests"] >= 17 and not r["failedTests"] and not r["skippedTests"]'
+          assert r["passedTests"] >= 18 and not r["failedTests"] and not r["skippedTests"]'
           git diff --exit-code --quiet HEAD -- Sources Tests
           echo "IOS_RETRY_ORDER=PASS"
