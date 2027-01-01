@@ -383,6 +383,9 @@ final class GatewayConnectionController {
             forceReconnect: forceReconnect,
             suppressionGeneration: connectAttempt.suppressionLease.generation,
             expectedGeneration: connectAttempt.gatewayGeneration)
+        if forceReconnect {
+            await self.pairingHandoff(for: connectAttempt.suppressionLease)?.value
+        }
         return nil
     }
 
@@ -488,6 +491,18 @@ final class GatewayConnectionController {
             forceReconnect: forceReconnect,
             suppressionGeneration: connectAttempt.suppressionLease.generation,
             expectedGeneration: connectAttempt.gatewayGeneration)
+        if forceReconnect {
+            await self.pairingHandoff(for: connectAttempt.suppressionLease)?.value
+        }
+    }
+
+    // Keep Reconnect busy until the old session has drained and the retry has
+    // installed its loops. Never wait for approval itself or a newer target.
+    private func pairingHandoff(for lease: AutoConnectSuppressionLease) -> Task<Void, Never>? {
+        guard self.appModel?.gatewayPairingPaused == true,
+              self.pendingAutoConnectSuppressionGeneration == lease.generation
+        else { return nil }
+        return self.pendingAutoConnectTask
     }
 
     func connectActiveGateway() async {
@@ -704,13 +719,16 @@ final class GatewayConnectionController {
     private func refreshActiveGatewayRegistrationFromSettingsAsync() async {
         guard let appModel else { return }
         guard let cfg = appModel.activeGatewayConnectConfig else { return }
-        guard appModel.gatewayAutoReconnectEnabled else { return }
+        // A settings refresh must not restart a paused role or take over its
+        // explicit retry while the old node session is being retired.
+        guard appModel.gatewayAutoReconnectEnabled, !appModel.gatewayPairingPaused else { return }
         let generation = appModel.gatewayConnectGeneration
 
         let nodeOptions = await self.makeConnectOptions(
             stableID: cfg.stableID,
             deviceAuthGatewayID: cfg.nodeOptions.deviceAuthGatewayID,
             allowStoredDeviceAuth: cfg.nodeOptions.allowStoredDeviceAuth)
+        guard appModel.gatewayAutoReconnectEnabled, !appModel.gatewayPairingPaused else { return }
         let refreshedConfig = GatewayConnectConfig(
             url: cfg.url,
             stableID: cfg.stableID,
