@@ -88,6 +88,15 @@ export async function handleDecision({
       await verify(result);
       mark("DISTINCT_REQUEST_SAME_IDENTITY");
       break;
+    case "long":
+      await interrupt();
+      mark("LONG_OFFLINE_STARTED");
+      // Exceed even ten 4s timeouts plus the full 98s backoff. The
+      // original pairing request must still exist inside its 5min TTL.
+      await delay(180000);
+      await verify(original);
+      mark("PENDING_UNCHANGED_180S");
+      break;
     case "offline":
       await interrupt();
       mark("OFFLINE_PENDING");
@@ -99,10 +108,29 @@ export async function handleDecision({
   }
   await decide("approve", result);
   mark(result.role === "operator" ? "OPERATOR_ROLE_APPROVED" : "NODE_ROLE_APPROVED");
-  if (variant === "offline") {
+  if (variant === "offline" || variant === "long") {
     mark("APPROVED_WHILE_OFFLINE");
     await delay(6000);
     restore();
     mark("NETWORK_RESTORED");
   }
+}
+
+// An already admitted observer may reopen its transport. A new signed
+// request for the pending role or an approval poll must wait for the tap.
+export function verifyPause({ first, events, restored, tap }) {
+  assert(
+    ["node", "operator"].includes(first) &&
+      Number.isSafeInteger(restored) &&
+      Number.isSafeInteger(tap) &&
+      tap - restored >= 65000,
+    "pause-window",
+  );
+  let reconnects = 0;
+  for (const { at, role } of events) {
+    if (at > tap) continue;
+    assert(role === first, "premature-poll-or-retry");
+    reconnects++;
+  }
+  return reconnects;
 }

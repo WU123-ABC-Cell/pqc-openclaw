@@ -201,7 +201,23 @@ async function launch(port, waitForProof, token) {
       mark("EXPLICIT_RELAUNCH_COMPLETE");
       stage = "after-relaunch";
     }
+    async function manualResume(original, begin) {
+      stage = "manual-resume";
+      assert(confirmation, "ui-not-started");
+      const error = await confirmation;
+      if (error) throw error;
+      await verifyLiveCorrection();
+      checkDatabase(database, original);
+      assert(inode(database) === dbInode && inode(binary) === appInode, "manual-install");
+      begin();
+      mark("MANUAL_UI_STARTED");
+      const tap = await runUI("testReconnectAfterApproval");
+      await verifyLiveCorrection();
+      mark("MANUAL_UI_TAP");
+      return tap;
+    }
     async function runUI(testName) {
+      let tap;
       const resultBundle = resolve(process.env.OPENCLAW_HOME, testName + ".xcresult");
       try {
         const run = exec(
@@ -249,12 +265,21 @@ async function launch(port, waitForProof, token) {
         const { stdout, stderr } = await run;
         const output = stdout + stderr;
         if (testName === "testReconnectAfterApproval") {
-          if (output.includes("IOS_TAP_RECONNECT")) {
-            mark("TAPPED_RECONNECT");
+          const pattern = /IOS_MANUAL_(RESUME|RECONNECT|RETRY)_MS_(\d{13})/;
+          let match = output.match(pattern);
+          if (!match) {
+            const runner = await sim("get_app_container", [
+              "org.openclawtest.RecoveryUITests.xctrunner",
+              "data",
+            ]);
+            match = readFileSync(join(runner, "Documents", "approval-tap.txt"), "utf8").match(
+              pattern,
+            );
           }
-          if (output.includes("IOS_TAP_RESUME_AFTER_APPROVAL")) {
-            mark("TAPPED_RESUME_AFTER_APPROVAL");
-          }
+          assert(match, "missing-manual-tap");
+          tap = Number(match[2]);
+          mark("TAPPED_" + match[1]);
+          writeSync(3, "IOS_MANUAL_TAP_MS=" + tap + "\n");
         }
         mark("XCODEBUILD_EXIT_ZERO");
         if ((stdout + stderr).includes("** TEST EXECUTE SUCCEEDED **")) {
@@ -301,6 +326,7 @@ async function launch(port, waitForProof, token) {
       );
       mark("ONE_UI_TEST_PASSED");
       mark(testName === "testConfirmStagedLink" ? "CONFIRM_LINK_UI_TEST" : "RECONNECT_UI_TEST");
+      return tap;
     }
     const proof = await Promise.race([
       uiFailure.promise,
@@ -330,6 +356,7 @@ async function launch(port, waitForProof, token) {
         },
         correct,
         retryLaunch,
+        manualResume,
       ),
       new Promise((_, reject) => {
         timeout.addEventListener("abort", () => reject(new Error("handshake-timeout")), {

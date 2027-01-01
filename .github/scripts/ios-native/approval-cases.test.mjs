@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { handleDecision, verifyRequest, waitForSession } from "./approval-cases.mjs";
+import { verifyPause, handleDecision, verifyRequest, waitForSession } from "./approval-cases.mjs";
 
 function fixture(first) {
   const role = first === "operator" ? "node" : "operator";
@@ -57,6 +57,24 @@ function fixture(first) {
   };
 }
 for (const first of ["node", "operator"]) {
+  test(
+    first + " first outlasts the observer before approval and requires a manual retry",
+    async () => {
+      const f = fixture(first);
+      await f.run("long");
+      assert.deepEqual(f.events, ["drop", "approve-old-180000", "restore-186000"]);
+      const events = [
+        { role: first, at: 1001 },
+        { role: f.original.role, at: 66001 },
+      ];
+      const check = (tap) => verifyPause({ first, events, restored: 1000, tap });
+      assert.equal(check(66000), 1);
+      assert.throws(() => check(65999), /pause-window/);
+      assert.throws(() => check(66001), /premature/);
+      events.push({ role: "poll", at: 65000 });
+      assert.throws(() => check(66000), /premature/);
+    },
+  );
   test(first + " first waits 45 seconds before approval", async () => {
     const f = fixture(first);
     await f.run("delay");

@@ -49,12 +49,23 @@ final class RecoveryUITests: XCTestCase {
             XCTFail("product-not-in-foreground")
             return
         }
-        for index in 0..<9 {
-            for title in ["Resume After Approval", "Reconnect"] {
-                let button = app.buttons[title].firstMatch
-                if button.exists && button.isEnabled && button.isHittable {
+        let actions = [
+            ("Resume After Approval", "RESUME"),
+            ("Reconnect", "RECONNECT"),
+            ("Retry Connection", "RETRY"),
+            ("Retry connection", "RETRY")
+        ]
+        for index in 0..<10 {
+            for (title, action) in actions {
+                let matches = app.buttons.matching(NSPredicate(format: "label == %@", title))
+                for button in matches.allElementsBoundByIndex where button.isEnabled && button.isHittable {
+                    // Record the boundary in the driver sandbox, never in the product.
+                    let path = URL.documentsDirectory.appendingPathComponent("approval-tap.txt")
+                    let stamp = Int64(Date().timeIntervalSince1970 * 1000)
+                    let marker = "IOS_MANUAL_\(action)_MS_\(stamp)"
+                    try marker.write(to: path, atomically: true, encoding: .utf8)
                     button.tap()
-                    print(title == "Reconnect" ? "IOS_TAP_RECONNECT" : "IOS_TAP_RESUME_AFTER_APPROVAL")
+                    print(marker)
                     return
                 }
             }

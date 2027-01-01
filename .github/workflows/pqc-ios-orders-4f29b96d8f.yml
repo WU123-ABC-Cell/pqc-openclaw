@@ -1,4 +1,4 @@
-name: PQC iOS 26 approval resilience (9298986236)
+name: PQC iOS 26 long offline approval (9298986236)
 on:
   push:
     branches: [review/ios-resilience-4f29b96d8f]
@@ -147,7 +147,7 @@ jobs:
           [[ " $archs " == *" arm64 "* ]]
           echo "IOS_OPENCLAW_DEBUG_BUILD=PASS"
           echo "OPENCLAW_E2E_APP=$(dirname "$plist")" >> "$GITHUB_ENV"
-      - name: Verify delayed approval, rejection and transport interruption
+      - name: Verify expired approval retries and manual recovery
         timeout-minutes: 105
         run: |
           set -euo pipefail
@@ -169,8 +169,8 @@ jobs:
           seed="$seedData/Build/Products/Debug-iphonesimulator/CredentialSeed.app"
           test "$(plutil -extract CFBundleIdentifier raw "$seed/Info.plist")" = "$bundle"
           test "$(plutil -extract CFBundleExecutable raw "$seed/Info.plist")" = CredentialSeed
-          # The UI test host has a different bundle ID. It only confirms
-          # the setup link staged in the already installed product.
+          # The UI test host has a different bundle ID. It confirms
+          # the setup link and taps the installed product recovery control.
           uiData="$RUNNER_TEMP/ios-recovery-ui"
           [[ "$bundle" =~ ^[A-Za-z0-9.-]+$ ]]
           printf 'let recoveryProductID = "%s"\n' "$bundle" > "$fixture/RecoveryTarget.swift"
@@ -186,7 +186,7 @@ jobs:
             node) order=NODE_FIRST; approved=OPERATOR_ROLE_APPROVED ;;
             *) exit 1 ;;
           esac
-          for variant in offline delay reject; do
+          for variant in long; do
             scenario=recovery
             echo "IOS_CASE=$variant"
             set +e
@@ -223,6 +223,14 @@ jobs:
                 require_marker "$marker"
               done
               case "$variant" in
+                long)
+                  for item in OBSERVER_READ TRANSPORT_CLOSED PENDING_UNCHANGED_180S APPROVED_WHILE_OFFLINE NETWORK_RESTORED SAFE_PAUSE_65S MANUAL_UI_TAP RECONNECT_UI_TEST MANUAL_BOTH_ROLES CORRECTED_IN_ORIGINAL_PROCESS LIVE_CLIENT_AND_DATABASE RELAUNCHED_AFTER_APPROVAL; do
+                    require_marker "$item"
+                  done
+                  if grep -Eq '^IOS_TOKEN_RECOVERY_(AUTO_APPROVAL_RESUMED|EXPLICIT_OFFLINE_RELAUNCH|RECOVERED_BY_RELAUNCH)' "$tmp/markers"; then
+                    exit 1
+                  fi
+                  ;;
                 delay)
                   require_marker SAME_PENDING_AFTER_45S
                   require_marker AUTO_APPROVAL_RESUMED

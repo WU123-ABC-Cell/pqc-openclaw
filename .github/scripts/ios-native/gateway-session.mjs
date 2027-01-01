@@ -8,7 +8,7 @@ import { createRequire } from "node:module";
 import { createConnection, createServer } from "node:net";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { handleDecision, verifyRequest, waitForSession } from "./approval-cases.mjs";
+import { verifyPause, handleDecision, verifyRequest, waitForSession } from "./approval-cases.mjs";
 import { orderedConnect } from "./ordered-connect.mjs";
 import { retryWindow } from "./retry-window.mjs";
 
@@ -287,6 +287,12 @@ export async function withGateway(run, mark, scenario = "none") {
   let waiting = false;
   let reads = 0;
   let blocked = 0;
+  let restoredAt;
+  let outageStart;
+  const afterRestore = [];
+  let manual;
+  let completedAt;
+  const manualSockets = new Map();
   const observed = Promise.withResolvers();
   let rechecked = false;
   const watch = {
@@ -300,10 +306,12 @@ export async function withGateway(run, mark, scenario = "none") {
       mark("RESTORED_OBSERVER_CONFIRMED");
     },
     connect(role) {
+      if (restoredAt) afterRestore.push({ role, at: Date.now() });
       if ((waiting || expected.restored) && role !== process.env.FIRST_ROLE)
         fail("unrequested-retry");
     },
     read() {
+      if (restoredAt) afterRestore.push({ role: "poll", at: Date.now() });
       reads++;
       if (reads === 1) {
         mark("OBSERVER_READ");
@@ -331,6 +339,7 @@ export async function withGateway(run, mark, scenario = "none") {
       return fail("role-identity-mismatch");
     }
     if (node.requestId && operator?.requestId) return fail("no-admitted-role");
+    if (manual) completedAt ??= Date.now();
     proof.resolve(operator?.requestId ? operator : node);
   };
   const nextPhase = (correctToken, order) => {
@@ -349,6 +358,7 @@ export async function withGateway(run, mark, scenario = "none") {
       return;
     }
     const phase = expected;
+    const opened = Date.now();
     const upstream = createConnection({ host, port });
     for (const socket of [app, upstream]) {
       sockets.add(socket);
@@ -364,6 +374,7 @@ export async function withGateway(run, mark, scenario = "none") {
       resolveDeviceSignaturePayloadVersion,
       (result) => {
         if (phase === expected) {
+          if (manual && !manualSockets.has(result.role)) manualSockets.set(result.role, opened);
           record(result);
         }
       },
@@ -385,7 +396,7 @@ export async function withGateway(run, mark, scenario = "none") {
     mark("REAL_GATEWAY_LOOPBACK");
     await run(
       appPort,
-      async (restart, correct, retryLaunch) => {
+      async (restart, correct, retryLaunch, manualResume) => {
         let result = await proof.promise;
         if (recovery) {
           assert(result.rejected && expected.reject);
@@ -482,11 +493,19 @@ export async function withGateway(run, mark, scenario = "none") {
               for (const socket of open) socket.destroy();
               await Promise.all(closed);
               assert(sockets.size === 0, "transport-open");
+              outageStart = performance.now();
               mark("TRANSPORT_CLOSED");
             },
             restore: () => {
               assert(offline && sockets.size === 0, "connection-during-outage");
-              expected.restored = true;
+              if (variant === "long") {
+                const elapsed = Math.round(performance.now() - outageStart);
+                assert(elapsed >= 186000, "short-outage");
+                writeSync(3, "IOS_OUTAGE_MS=" + elapsed + "\n");
+                restoredAt = Date.now();
+              } else {
+                expected.restored = true;
+              }
               offline = false;
               writeSync(3, "IOS_BLOCKED_SOCKETS=" + blocked + "\n");
             },
@@ -503,7 +522,43 @@ export async function withGateway(run, mark, scenario = "none") {
             );
             return session;
           };
-          if (recovery) {
+          if (variant === "long") {
+            await new Promise((resolve) => setTimeout(resolve, 65000));
+            if (failure) throw failure;
+            const { pending } = await listDevicePairing();
+            const paired = await getPairedDevice(original.id);
+            assert(
+              !pending.some((e) => e.deviceId === original.id) &&
+                paired?.publicKey === original.publicKey &&
+                ["node", "operator"].every(
+                  (role) => paired.tokens?.[role] && !paired.tokens[role].revokedAtMs,
+                ),
+              "pause-state",
+            );
+            const pause = (tap) =>
+              verifyPause({ first, events: afterRestore, restored: restoredAt, tap });
+            writeSync(3, "IOS_OBSERVER_RECONNECTS_65S=" + pause(Date.now()) + "\n");
+            mark("SAFE_PAUSE_65S");
+            const tap = await manualResume(original, () => {
+              nextPhase(auth.token);
+              manual = true;
+            });
+            const live = await waitForSession(approvedSession(), 180000);
+            assert(live, "manual-reconnect-timeout");
+            if (failure) throw failure;
+            pause(tap);
+            assert(
+              manualSockets.size === 2 &&
+                [...manualSockets.values()].every((ms) => ms > tap) &&
+                completedAt > tap,
+              "pre-tap-session",
+            );
+            writeSync(3, "IOS_QUIET_WINDOW_MS=" + (tap - restoredAt) + "\n");
+            writeSync(3, "IOS_MANUAL_RECOVERY_MS=" + (completedAt - tap) + "\n");
+            manual = false;
+            mark("MANUAL_BOTH_ROLES");
+            mark("LIVE_APPROVED_BOTH_ROLES");
+          } else if (recovery) {
             mark("WAITING_FOR_LIVE_APPROVAL_RESUME");
             let live = await waitForSession(approvedSession(), 180000);
             if (live) {
