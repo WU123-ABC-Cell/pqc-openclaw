@@ -266,12 +266,14 @@ export async function withGateway(run, mark, scenario = "none") {
   );
   const { getPairedDevice, listDevicePairing } = await product("src/infra/device-pairing.ts");
   const { deriveDeviceIdFromPublicKey } = await product("src/infra/device-identity.ts");
+  mark("GATEWAY_MODULES_READY");
   const gateway = await startGatewayServer(port, {
     host,
     auth,
     controlUiEnabled: false,
     sidecarStartup: "defer",
   });
+  mark("GATEWAY_STARTED");
   const { callGateway } = await product("src/gateway/call.ts");
   const admin = (method, params) =>
     callGateway({
@@ -361,16 +363,22 @@ export async function withGateway(run, mark, scenario = "none") {
     }
     const phase = expected;
     const opened = Date.now();
+    const duringManual = manual;
+    if (duringManual) mark("MANUAL_TCP_ACCEPT");
     const upstream = createConnection({ host, port });
     for (const socket of [app, upstream]) {
       sockets.add(socket);
       socket.on("error", () => socket.destroy());
       socket.once("close", () => {
+        if (manual && !duringManual && socket === app) mark("PRIOR_SOCKET_CLOSED");
         sockets.delete(socket);
         (socket === app ? upstream : app).destroy();
       });
     }
-    const forward = (chunk) => upstream.write(chunk);
+    const forward = (chunk) => {
+      if (duringManual && chunk.subarray(0, 4).toString() === "GET ") mark("MANUAL_HTTP_UPGRADE");
+      return upstream.write(chunk);
+    };
     const route = phase.order?.route(forward);
     const { receive, onClose } = trackSession(
       resolveDeviceSignaturePayloadVersion,
@@ -506,6 +514,16 @@ export async function withGateway(run, mark, scenario = "none") {
               });
               const fresh = await waitForSession(proof.promise, 180000);
               if (failure) throw failure;
+              if (!fresh) {
+                const { pending } = await listDevicePairing();
+                writeSync(
+                  3,
+                  "IOS_PENDING_AT_TIMEOUT=" +
+                    pending.filter((e) => e.deviceId === original.id).length +
+                    "\n",
+                );
+                throw new Error("reapply-timeout");
+              }
               assert(
                 fresh?.requestId &&
                   manualSockets.size === 2 &&

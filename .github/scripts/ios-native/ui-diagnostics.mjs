@@ -40,3 +40,23 @@ export function classifyUIFailure(output, summary) {
   }
   return { reason, execution };
 }
+
+// Report only fixed milestones, never client-supplied data or credentials.
+export function afterReconnect(text, tap, port) {
+  const labels = new Set();
+  for (const line of text.split("\n")) {
+    const match = /^\[([0-9T:Z.-]+)\] (.*)$/.exec(line);
+    if (!match || !(Date.parse(match[1]) >= tap)) continue;
+    const msg = match[2];
+    if (msg === "local network access requested reason=connect_active_gateway")
+      labels.add("ACTIVE_TARGET");
+    if (msg === "local network access requested reason=connect_manual") labels.add("MANUAL_TARGET");
+    const attempt = /^connect attempt epochMs=(\d+) url=ws:\/\/127\.0\.0\.1:(\d+)\/?$/.exec(msg);
+    if (attempt && Number(attempt[1]) >= tap && Number(attempt[2]) === port)
+      labels.add("NODE_ATTEMPT");
+    if (msg === "gateway connected host=127.0.0.1 scheme=ws") labels.add("NODE_CONNECTED");
+    if (msg === "operator gateway connected host=127.0.0.1 scheme=ws")
+      labels.add("OPERATOR_CONNECTED");
+  }
+  return [...labels];
+}

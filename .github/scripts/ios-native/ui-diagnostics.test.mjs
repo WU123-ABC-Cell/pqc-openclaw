@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { classifyUIFailure } from "./ui-diagnostics.mjs";
+import { afterReconnect, classifyUIFailure } from "./ui-diagnostics.mjs";
 
 const privateText = "openclaw-debug://gateway?token=synthetic-canary";
 
@@ -40,4 +40,22 @@ test("unreadable and malformed results do not leak output or assume zero tests",
       reason: "unclassified",
     });
   }
+});
+
+test("reconnect milestones exclude old connections and other routes", () => {
+  const tap = Date.parse("2027-01-01T00:00:01.000Z");
+  const line = "[2027-01-01T00:00:02.000Z] ";
+  const attempt = line + "connect attempt epochMs=" + tap + " url=ws://127.0.0.1:1234";
+  const text = [
+    "[2027-01-01T00:00:00.000Z] gateway connected host=127.0.0.1 scheme=ws",
+    line + privateText,
+    attempt + "0",
+    attempt.replace(String(tap), String(tap - 1)),
+    line + "local network access requested reason=connect_manual",
+  ].join("\n");
+  assert.deepEqual(afterReconnect(text, tap, 1234), ["MANUAL_TARGET"]);
+  assert.deepEqual(afterReconnect(text + "\n" + attempt, tap, 1234), [
+    "MANUAL_TARGET",
+    "NODE_ATTEMPT",
+  ]);
 });

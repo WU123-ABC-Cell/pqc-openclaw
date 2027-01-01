@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { withGateway } from "./gateway-session.mjs";
-import { classifyUIFailure } from "./ui-diagnostics.mjs";
+import { afterReconnect, classifyUIFailure } from "./ui-diagnostics.mjs";
 
 const exec = promisify(execFile);
 const udid = process.env.SIM_ID;
@@ -201,6 +201,12 @@ async function launch(port, waitForProof, token) {
       mark("EXPLICIT_RELAUNCH_COMPLETE");
       stage = "after-relaunch";
     }
+    let manualTap;
+    const reportReconnect = () => {
+      const labels = afterReconnect(logText(), manualTap, port);
+      for (const label of labels) mark("POST_TAP_" + label);
+      return labels;
+    };
     async function manualResume(original, begin) {
       stage = "manual-resume";
       assert(confirmation, "ui-not-started");
@@ -212,6 +218,7 @@ async function launch(port, waitForProof, token) {
       begin();
       mark("MANUAL_UI_STARTED");
       const tap = await runUI("testReconnectAfterApproval");
+      manualTap = tap;
       await verifyLiveCorrection();
       mark("MANUAL_UI_TAP");
       return tap;
@@ -341,6 +348,10 @@ async function launch(port, waitForProof, token) {
               await delay(250);
             }
             assert(logText().includes(connected), "live-client-log");
+            if (manualTap) {
+              const labels = reportReconnect();
+              assert(labels.includes("NODE_ATTEMPT"), "no-post-tap-attempt");
+            }
             mark("LIVE_CLIENT_AND_DATABASE");
             assert(confirmation, "ui-not-started");
             const error = await confirmation;
@@ -364,6 +375,10 @@ async function launch(port, waitForProof, token) {
         });
       }),
     ]).catch((error) => {
+      if (manualTap) {
+        reportReconnect();
+        throw error;
+      }
       const text = logText();
       if (text.includes(attempt)) {
         mark("CLIENT_ATTEMPT");
