@@ -496,8 +496,8 @@ final class GatewayConnectionController {
         }
     }
 
-    // Keep Reconnect busy until the old session has drained and the retry has
-    // installed its loops. Never wait for approval itself or a newer target.
+    /// Keep Reconnect busy until the old session has drained and the retry has
+    /// installed its loops. Never wait for approval itself or a newer target.
     private func pairingHandoff(for lease: AutoConnectSuppressionLease) -> Task<Void, Never>? {
         guard self.appModel?.gatewayPairingPaused == true,
               self.pendingAutoConnectSuppressionGeneration == lease.generation
