@@ -122,11 +122,12 @@ function trackSession(verify, pass, fail, mark, expected, route) {
       }
       device = { role, id: proof.id, publicKey: proof.publicKey, scopes: scopes ?? [] };
       expected.watch?.connect(role);
-      route?.identify(role);
       sample = expected.window?.observe(device, expected.reject);
+      route?.identify(role);
       connectId = frame.id;
       mark(operator ? "OPENCLAW_IOS_OPERATOR_MLDSA65_V2" : "OPENCLAW_IOS_NODE_MLDSA65_V2");
     } else if (!fromApp && frame.type === "res" && connectId && frame.id === connectId) {
+      route?.answered();
       if (expected.reject) {
         const details = frame.error?.details;
         assert(
@@ -300,7 +301,9 @@ export async function withGateway(run, mark, scenario = "none") {
   let rechecked = false;
   const watch = {
     confirm(phase) {
-      if (phase !== expected || rechecked) return;
+      if (phase !== expected || rechecked) {
+        return;
+      }
       // Discard the observer grant. Both signed handshakes must begin after
       // the positive read, on new connections and before any app relaunch.
       expected = { ...expected, restored: false };
@@ -309,12 +312,17 @@ export async function withGateway(run, mark, scenario = "none") {
       mark("RESTORED_OBSERVER_CONFIRMED");
     },
     connect(role) {
-      if (restoredAt) afterRestore.push({ role, at: Date.now() });
-      if ((waiting || expected.restored) && role !== process.env.FIRST_ROLE)
+      if (restoredAt) {
+        afterRestore.push({ role, at: Date.now() });
+      }
+      if ((waiting || expected.restored) && role !== process.env.FIRST_ROLE) {
         fail("unrequested-retry");
+      }
     },
     read() {
-      if (restoredAt) afterRestore.push({ role: "poll", at: Date.now() });
+      if (restoredAt) {
+        afterRestore.push({ role: "poll", at: Date.now() });
+      }
       reads++;
       lastReadAt = Date.now();
       if (reads === 1) {
@@ -342,8 +350,12 @@ export async function withGateway(run, mark, scenario = "none") {
     if (operator && (operator.id !== node.id || operator.publicKey !== node.publicKey)) {
       return fail("role-identity-mismatch");
     }
-    if (node.requestId && operator?.requestId) return fail("no-admitted-role");
-    if (manual) completedAt ??= Date.now();
+    if (node.requestId && operator?.requestId) {
+      return fail("no-admitted-role");
+    }
+    if (manual) {
+      completedAt ??= Date.now();
+    }
     proof.resolve(operator?.requestId ? operator : node);
   };
   const nextPhase = (correctToken, order) => {
@@ -364,19 +376,30 @@ export async function withGateway(run, mark, scenario = "none") {
     const phase = expected;
     const opened = Date.now();
     const duringManual = manual;
-    if (duringManual) mark("MANUAL_TCP_ACCEPT");
+    if (duringManual) {
+      mark("MANUAL_TCP_ACCEPT");
+    }
     const upstream = createConnection({ host, port });
     for (const socket of [app, upstream]) {
       sockets.add(socket);
       socket.on("error", () => socket.destroy());
       socket.once("close", () => {
-        if (manual && !duringManual && socket === app) mark("PRIOR_SOCKET_CLOSED");
+        if (manual && !duringManual && socket === app) {
+          mark("PRIOR_SOCKET_CLOSED");
+        }
         sockets.delete(socket);
-        (socket === app ? upstream : app).destroy();
+        const peer = socket === app ? upstream : app;
+        peer.destroy();
+        // Wait for both close events so a buffered response cannot race a retry.
+        if (!sockets.has(peer)) {
+          route?.close();
+        }
       });
     }
     const forward = (chunk) => {
-      if (duringManual && chunk.subarray(0, 4).toString() === "GET ") mark("MANUAL_HTTP_UPGRADE");
+      if (duringManual && chunk.subarray(0, 4).toString() === "GET ") {
+        mark("MANUAL_HTTP_UPGRADE");
+      }
       return upstream.write(chunk);
     };
     const route = phase.order?.route(forward);
@@ -384,7 +407,9 @@ export async function withGateway(run, mark, scenario = "none") {
       resolveDeviceSignaturePayloadVersion,
       (result) => {
         if (phase === expected) {
-          if (manual && !manualSockets.has(result.role)) manualSockets.set(result.role, opened);
+          if (manual && !manualSockets.has(result.role)) {
+            manualSockets.set(result.role, opened);
+          }
           record(result);
         }
       },
@@ -395,7 +420,9 @@ export async function withGateway(run, mark, scenario = "none") {
     );
     observe(app, true, receive, fail, undefined, route ? { forward, route } : undefined);
     observe(upstream, false, receive, fail, onClose);
-    if (!route) app.pipe(upstream);
+    if (!route) {
+      app.pipe(upstream);
+    }
     upstream.pipe(app);
   });
   try {
@@ -414,7 +441,10 @@ export async function withGateway(run, mark, scenario = "none") {
           assert(!(await getPairedDevice(result.id)), "unexpected-pairing");
           mark("WRONG_TOKEN_UNPAIRED");
           await correct(result, () => {
-            nextPhase(auth.token, orderedConnect(process.env.FIRST_ROLE, mark));
+            nextPhase(
+              auth.token,
+              orderedConnect(process.env.FIRST_ROLE, mark, { initialCorrection: true }),
+            );
             expected.watch = watch;
             return auth.token;
           });
@@ -427,7 +457,9 @@ export async function withGateway(run, mark, scenario = "none") {
           let originalTime;
           let originalReads;
           const verify = async (current) => {
-            if (failure) throw failure;
+            if (failure) {
+              throw failure;
+            }
             assert(deriveDeviceIdFromPublicKey(current.publicKey) === current.id, "device-key");
             const { pending } = await listDevicePairing();
             const paired = await getPairedDevice(current.id);
@@ -444,7 +476,9 @@ export async function withGateway(run, mark, scenario = "none") {
             }
           };
           const checkRejected = async () => {
-            if (failure) throw failure;
+            if (failure) {
+              throw failure;
+            }
             const { pending } = await listDevicePairing();
             const paired = await getPairedDevice(original.id);
             assert(
@@ -506,14 +540,18 @@ export async function withGateway(run, mark, scenario = "none") {
               writeSync(3, "IOS_PRE_EXPIRY_READS=" + originalReads + "\n");
               mark("OBSERVER_QUIET");
               const tap = await manualResume(original, () => {
-                if (failure) throw failure;
+                if (failure) {
+                  throw failure;
+                }
                 assert(reads === originalReads, "late-approval-read");
                 waiting = false;
                 nextPhase(auth.token, orderedConnect(first, mark));
                 manual = true;
               });
               const fresh = await waitForSession(proof.promise, 180000);
-              if (failure) throw failure;
+              if (failure) {
+                throw failure;
+              }
               if (!fresh) {
                 const { pending } = await listDevicePairing();
                 writeSync(
@@ -554,9 +592,14 @@ export async function withGateway(run, mark, scenario = "none") {
               offline = true;
               const open = [...sockets];
               const closed = open.map(
-                (socket) => new Promise((resolve) => socket.once("close", resolve)),
+                (socket) =>
+                  new Promise((done) => {
+                    socket.once("close", done);
+                  }),
               );
-              for (const socket of open) socket.destroy();
+              for (const socket of open) {
+                socket.destroy();
+              }
               await Promise.all(closed);
               assert(sockets.size === 0, "transport-open");
               outageStart = performance.now();
@@ -589,8 +632,12 @@ export async function withGateway(run, mark, scenario = "none") {
             return session;
           };
           if (variant === "long") {
-            await new Promise((resolve) => setTimeout(resolve, 65000));
-            if (failure) throw failure;
+            await new Promise((done) => {
+              setTimeout(done, 65000);
+            });
+            if (failure) {
+              throw failure;
+            }
             const { pending } = await listDevicePairing();
             const paired = await getPairedDevice(original.id);
             assert(
@@ -611,7 +658,9 @@ export async function withGateway(run, mark, scenario = "none") {
             });
             const live = await waitForSession(approvedSession(), 180000);
             assert(live, "manual-reconnect-timeout");
-            if (failure) throw failure;
+            if (failure) {
+              throw failure;
+            }
             pause(tap);
             assert(
               manualSockets.size === 2 &&
@@ -628,7 +677,9 @@ export async function withGateway(run, mark, scenario = "none") {
             mark("WAITING_FOR_LIVE_APPROVAL_RESUME");
             let live = await waitForSession(approvedSession(), 180000);
             if (live) {
-              if (variant === "offline") assert(rechecked, "missing-restored-read");
+              if (variant === "offline") {
+                assert(rechecked, "missing-restored-read");
+              }
               mark("AUTO_APPROVAL_RESUMED");
             } else {
               mark("NO_AUTO_RESUME_180S");

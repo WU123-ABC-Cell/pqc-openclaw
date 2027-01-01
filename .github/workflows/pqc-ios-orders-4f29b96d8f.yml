@@ -11,11 +11,12 @@ env:
 
 jobs:
   ios:
-    name: iOS / ${{ matrix.first }} first
+    name: iOS / ${{ matrix.first }} first / run ${{ matrix.round }}
     strategy:
       fail-fast: false
       matrix:
         first: [operator, node]
+        round: [1, 2]
     env:
       FIRST_ROLE: ${{ matrix.first }}
     runs-on: macos-26
