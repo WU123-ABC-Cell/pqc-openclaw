@@ -286,6 +286,7 @@ export async function withGateway(run, mark, scenario = "none") {
   let offline = false;
   let waiting = false;
   let reads = 0;
+  let lastReadAt;
   let blocked = 0;
   let restoredAt;
   let outageStart;
@@ -313,6 +314,7 @@ export async function withGateway(run, mark, scenario = "none") {
     read() {
       if (restoredAt) afterRestore.push({ role: "poll", at: Date.now() });
       reads++;
+      lastReadAt = Date.now();
       if (reads === 1) {
         mark("OBSERVER_READ");
         observed.resolve(true);
@@ -414,12 +416,24 @@ export async function withGateway(run, mark, scenario = "none") {
           const original = result;
           const first = process.env.FIRST_ROLE;
           const variant = process.env.APPROVAL_CASE;
+          let originalTime;
+          let originalReads;
           const verify = async (current) => {
             if (failure) throw failure;
             assert(deriveDeviceIdFromPublicKey(current.publicKey) === current.id, "device-key");
             const { pending } = await listDevicePairing();
             const paired = await getPairedDevice(current.id);
             verifyRequest({ result: current, original, first, paired, pending });
+            if (variant === "expiry") {
+              const stamp = pending.find((e) => e.requestId === current.requestId).ts;
+              assert(Number.isSafeInteger(stamp) && stamp <= Date.now(), "request-time");
+              originalTime ??= stamp;
+              if (current === original) {
+                assert(stamp === originalTime, "request-time-changed");
+              } else {
+                assert(stamp > originalTime + 300000, "fresh-request-time");
+              }
+            }
           };
           const checkRejected = async () => {
             if (failure) throw failure;
@@ -470,6 +484,40 @@ export async function withGateway(run, mark, scenario = "none") {
                   "missing-approved-role",
                 );
               }
+            },
+            approveStale: (requestId) => admin("device.pair.approve", { requestId }),
+            reapply: async () => {
+              const age = Date.now() - originalTime;
+              assert(age > 300000, "before-expiry");
+              writeSync(3, "IOS_EXPIRED_AGE_MS=" + age + "\n");
+              assert(
+                reads > 0 && reads <= 10 && Date.now() - lastReadAt >= 65000,
+                "observer-not-paused",
+              );
+              originalReads = reads;
+              writeSync(3, "IOS_PRE_EXPIRY_READS=" + originalReads + "\n");
+              mark("OBSERVER_QUIET");
+              const tap = await manualResume(original, () => {
+                if (failure) throw failure;
+                assert(reads === originalReads, "late-approval-read");
+                waiting = false;
+                nextPhase(auth.token, orderedConnect(first, mark));
+                manual = true;
+              });
+              const fresh = await waitForSession(proof.promise, 180000);
+              if (failure) throw failure;
+              assert(
+                fresh?.requestId &&
+                  manualSockets.size === 2 &&
+                  [...manualSockets.values()].every((at) => at > tap) &&
+                  completedAt > tap,
+                "missing-fresh-request-after-tap",
+              );
+              manual = false;
+              waiting = true;
+              writeSync(3, "IOS_REAPPLY_MS=" + (completedAt - tap) + "\n");
+              mark("FRESH_REQUEST_AFTER_TAP");
+              return fresh;
             },
             restartRequest: async () => {
               await retryLaunch(original, () => {
@@ -584,6 +632,16 @@ export async function withGateway(run, mark, scenario = "none") {
           // A retry arriving during UI teardown must not prove a relaunch.
           await restart(() => nextPhase(auth.token), original);
           result = await approvedSession();
+          if (variant === "expiry") {
+            const { pending } = await listDevicePairing();
+            assert(
+              !pending.some(
+                (e) => e.deviceId === original.id || e.requestId === original.requestId,
+              ),
+              "pending-after-relaunch",
+            );
+            mark("NO_PENDING_AFTER_RELAUNCH");
+          }
         } else if (recovery) {
           throw new Error("approval-path-not-exercised");
         }

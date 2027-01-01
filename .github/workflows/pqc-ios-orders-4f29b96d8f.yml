@@ -1,4 +1,4 @@
-name: PQC iOS 26 long offline approval (9298986236)
+name: PQC iOS 26 request expiry and reapplication (9298986236)
 on:
   push:
     branches: [review/ios-resilience-4f29b96d8f]
@@ -147,7 +147,7 @@ jobs:
           [[ " $archs " == *" arm64 "* ]]
           echo "IOS_OPENCLAW_DEBUG_BUILD=PASS"
           echo "OPENCLAW_E2E_APP=$(dirname "$plist")" >> "$GITHUB_ENV"
-      - name: Verify expired approval retries and manual recovery
+      - name: Verify natural pairing expiry and manual reapplication
         timeout-minutes: 105
         run: |
           set -euo pipefail
@@ -186,7 +186,7 @@ jobs:
             node) order=NODE_FIRST; approved=OPERATOR_ROLE_APPROVED ;;
             *) exit 1 ;;
           esac
-          for variant in long; do
+          for variant in expiry; do
             scenario=recovery
             echo "IOS_CASE=$variant"
             set +e
@@ -223,6 +223,14 @@ jobs:
                 require_marker "$marker"
               done
               case "$variant" in
+                expiry)
+                  for item in OBSERVER_READ STILL_PENDING_240S EXPIRED_WITHOUT_GRANT OLD_ID_REFUSED OBSERVER_QUIET MANUAL_UI_TAP RECONNECT_UI_TEST FRESH_REQUEST_AFTER_TAP DISTINCT_REQUEST_SAME_IDENTITY STALE_APPROVAL_LEFT_NEW_PENDING AUTO_APPROVAL_RESUMED CORRECTED_IN_ORIGINAL_PROCESS LIVE_CLIENT_AND_DATABASE RELAUNCHED_AFTER_APPROVAL NO_PENDING_AFTER_RELAUNCH; do
+                    require_marker "$item"
+                  done
+                  if grep -Eq '^IOS_TOKEN_RECOVERY_(EXPLICIT_|CONFIRMED_IN_RETRY_PROCESS|RECOVERED_BY_RELAUNCH|TRANSPORT_CLOSED)' "$tmp/markers"; then
+                    exit 1
+                  fi
+                  ;;
                 long)
                   for item in OBSERVER_READ TRANSPORT_CLOSED PENDING_UNCHANGED_180S APPROVED_WHILE_OFFLINE NETWORK_RESTORED SAFE_PAUSE_65S MANUAL_UI_TAP RECONNECT_UI_TEST MANUAL_BOTH_ROLES CORRECTED_IN_ORIGINAL_PROCESS LIVE_CLIENT_AND_DATABASE RELAUNCHED_AFTER_APPROVAL; do
                     require_marker "$item"

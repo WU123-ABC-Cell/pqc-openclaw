@@ -55,6 +55,15 @@ export async function waitForSession(session, timeout) {
   }
 }
 
+// A lost connection, missing scope, or generic RPC failure cannot prove expiry.
+async function expectExpired(approve, id) {
+  await assert.rejects(() => approve(id), {
+    name: "GatewayClientRequestError",
+    gatewayCode: "INVALID_REQUEST",
+    message: "unknown requestId",
+  });
+}
+
 export async function handleDecision({
   variant,
   original,
@@ -62,6 +71,8 @@ export async function handleDecision({
   decide,
   checkRejected,
   restartRequest,
+  reapply,
+  approveStale,
   interrupt,
   restore,
   mark,
@@ -87,6 +98,25 @@ export async function handleDecision({
       assert(result.requestId && result.requestId !== original.requestId, "reused-rejected-id");
       await verify(result);
       mark("DISTINCT_REQUEST_SAME_IDENTITY");
+      break;
+    case "expiry":
+      mark("TTL_WAIT_STARTED");
+      await delay(240000);
+      await verify(original);
+      mark("STILL_PENDING_240S");
+      await delay(70000);
+      await checkRejected();
+      mark("EXPIRED_WITHOUT_GRANT");
+      await expectExpired(approveStale, original.requestId);
+      await checkRejected();
+      mark("OLD_ID_REFUSED");
+      result = await reapply();
+      assert(result.requestId && result.requestId !== original.requestId, "reused-expired-id");
+      await verify(result);
+      mark("DISTINCT_REQUEST_SAME_IDENTITY");
+      await expectExpired(approveStale, original.requestId);
+      await verify(result);
+      mark("STALE_APPROVAL_LEFT_NEW_PENDING");
       break;
     case "long":
       await interrupt();

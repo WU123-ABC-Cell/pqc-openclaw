@@ -30,7 +30,7 @@ function fixture(first) {
         { ...original, requestId: result.requestId, deviceId: "device", clientId: "openclaw-ios" },
       ],
     });
-  const run = (variant) =>
+  const run = (variant, overrides = {}) =>
     handleDecision({
       variant,
       original,
@@ -44,6 +44,18 @@ function fixture(first) {
       checkRejected: () => events.push("check-" + now),
       restartRequest: () => ({ ...original, requestId: next }),
       decide: (action, current) => events.push(action + "-" + current.requestId + "-" + now),
+      reapply: () => {
+        events.push("tap-" + now);
+        return { ...original, requestId: next };
+      },
+      approveStale: async (id) => {
+        events.push("stale-" + id + "-" + now);
+        throw Object.assign(new Error("unknown requestId"), {
+          name: "GatewayClientRequestError",
+          gatewayCode: "INVALID_REQUEST",
+        });
+      },
+      ...overrides,
     });
   return {
     events,
@@ -57,6 +69,56 @@ function fixture(first) {
   };
 }
 for (const first of ["node", "operator"]) {
+  test(first + " first retries only after expiry and rejects stale approval twice", async () => {
+    const f = fixture(first);
+    await f.run("expiry");
+    assert.deepEqual(f.events, [
+      "check-310000",
+      "stale-old-310000",
+      "check-310000",
+      "tap-310000",
+      "stale-old-310000",
+      "approve-new-310000",
+    ]);
+    const other = fixture(first);
+    other.reuse();
+    await assert.rejects(other.run("expiry"), /reused-expired-id/);
+    assert(!other.events.some((e) => e.startsWith("approve-")));
+  });
+  test(
+    first + " first fails closed on unexpected old approval, RPC failure or changed state",
+    async () => {
+      for (const approveStale of [
+        async () => true,
+        async () => {
+          throw new Error("unknown requestId");
+        },
+        async () => {
+          throw new Error("timeout");
+        },
+      ]) {
+        const f = fixture(first);
+        await assert.rejects(f.run("expiry", { approveStale }));
+        assert.deepEqual(f.events, ["check-310000"]);
+      }
+      const f = fixture(first);
+      let probes = 0;
+      await assert.rejects(
+        f.run("expiry", {
+          approveStale: async () => {
+            if (++probes === 2) f.paired.tokens[f.original.role] = {};
+            throw Object.assign(new Error("unknown requestId"), {
+              name: "GatewayClientRequestError",
+              gatewayCode: "INVALID_REQUEST",
+            });
+          },
+        }),
+        /prior-grant/,
+      );
+      assert.equal(probes, 2);
+      assert(!f.events.some((e) => e.startsWith("approve-")));
+    },
+  );
   test(
     first + " first outlasts the observer before approval and requires a manual retry",
     async () => {
