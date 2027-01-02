@@ -1,4 +1,4 @@
-name: PQC iOS 26 request expiry and reapplication (87f668ef5c)
+name: PQC iOS 26 request expiry and reapplication (d2abd51ed9)
 on:
   push:
     branches: [review/ios-resilience-4f29b96d8f]
@@ -7,7 +7,7 @@ permissions:
   contents: read
 
 env:
-  PRODUCT_SHA: 87f668ef5c9241c0fe6e50cb287f0212ef5e8e11
+  PRODUCT_SHA: d2abd51ed9e620e8bbdd24580c649367314124df
 
 jobs:
   ios:
