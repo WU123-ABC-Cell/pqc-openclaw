@@ -7,7 +7,13 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { withGateway } from "./gateway-session.mjs";
-import { afterReconnect, classifyUIFailure, singleSettingsDispatch } from "./ui-diagnostics.mjs";
+import {
+  afterReconnect,
+  classifyUIFailure,
+  singleSettingsDispatch,
+  expiryDispatch,
+  expiryTap,
+} from "./ui-diagnostics.mjs";
 
 const exec = promisify(execFile);
 const udid = process.env.SIM_ID;
@@ -211,6 +217,12 @@ async function launch(port, waitForProof, token) {
       }
       return labels;
     };
+    function verifyExpiryDispatch() {
+      const dispatch = expiryDispatch(afterReconnect(logText(), manualTap, port));
+      mark("SETTINGS_" + dispatch);
+      assert(dispatch === "ACKNOWLEDGED", "settings-dispatch");
+      mark("TAPPED_RECONNECT");
+    }
     async function manualResume(original, begin) {
       stage = "manual-resume";
       assert(confirmation, "ui-not-started");
@@ -231,6 +243,7 @@ async function launch(port, waitForProof, token) {
       return tap;
     }
     async function runUI(testName) {
+      const started = Date.now();
       let tap;
       const resultBundle = resolve(process.env.OPENCLAW_HOME, testName + ".xcresult");
       try {
@@ -278,7 +291,20 @@ async function launch(port, waitForProof, token) {
         }
         const { stdout, stderr } = await run;
         const output = stdout + stderr;
-        if (testName === "testReconnectAfterApproval" || testName === "testReconnectAfterExpiry") {
+        if (testName === "testReconnectAfterExpiry") {
+          const finished = Date.now();
+          const runner = await sim("get_app_container", [
+            "org.openclawtest.RecoveryUITests.xctrunner",
+            "data",
+          ]);
+          tap = expiryTap(
+            readFileSync(join(runner, "Documents", "approval-tap.txt"), "utf8"),
+            started,
+            finished,
+          );
+          mark("DRIVER_TAP_ISSUED");
+          writeSync(3, "IOS_MANUAL_TAP_MS=" + tap + "\n");
+        } else if (testName === "testReconnectAfterApproval") {
           const pattern = /IOS_MANUAL_(RESUME|RECONNECT|RETRY)_MS_(\d{13})/;
           let match = output.match(pattern);
           if (!match) {
@@ -378,6 +404,7 @@ async function launch(port, waitForProof, token) {
         correct,
         retryLaunch,
         manualResume,
+        verifyExpiryDispatch,
       ),
       new Promise((_, reject) => {
         timeout.addEventListener("abort", () => reject(new Error("handshake-timeout")), {
@@ -386,7 +413,10 @@ async function launch(port, waitForProof, token) {
       }),
     ]).catch((error) => {
       if (manualTap) {
-        reportReconnect();
+        const labels = reportReconnect();
+        if (process.env.APPROVAL_CASE === "expiry") {
+          mark("FAILURE_STAGE_" + expiryDispatch(labels));
+        }
         throw error;
       }
       const text = logText();

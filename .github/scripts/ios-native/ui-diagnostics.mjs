@@ -98,3 +98,30 @@ export function singleSettingsDispatch(labels) {
     )
   );
 }
+
+// Read only this invocation's atomically published receipt. XCTest stdout may
+// contain echoed messages, and the runner's Documents directory can persist.
+export function expiryTap(receipt, started, finished) {
+  const match = /^IOS_MANUAL_RECONNECT_MS_(\d{13})$/.exec(receipt);
+  const stamp = Number(match?.[1]);
+  if (!Number.isSafeInteger(stamp) || stamp < started || stamp > finished) {
+    throw new Error("invalid-expiry-tap");
+  }
+  return stamp;
+}
+
+export function expiryDispatch(labels) {
+  if (singleSettingsDispatch(labels)) {
+    return "ACKNOWLEDGED";
+  }
+  if (
+    labels.some((tag) =>
+      ["DISPATCH_STOPPED", "DISPATCH_OUT_OF_ORDER", "DUPLICATE_DISPATCH", "TASK_STARTED"].includes(
+        tag,
+      ),
+    )
+  ) {
+    return "INVALID_DISPATCH";
+  }
+  return labels.includes("ACTION_RECEIVED") ? "NO_TASK" : "NO_RECEIPT";
+}

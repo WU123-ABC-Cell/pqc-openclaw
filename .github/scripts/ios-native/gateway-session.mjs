@@ -433,7 +433,7 @@ export async function withGateway(run, mark, scenario = "none") {
     mark("REAL_GATEWAY_LOOPBACK");
     await run(
       appPort,
-      async (restart, correct, retryLaunch, manualResume) => {
+      async (restart, correct, retryLaunch, manualResume, verifyExpiryDispatch) => {
         let result = await proof.promise;
         if (recovery) {
           assert(result.rejected && expected.reject);
@@ -569,6 +569,7 @@ export async function withGateway(run, mark, scenario = "none") {
                   completedAt > tap,
                 "missing-fresh-request-after-tap",
               );
+              verifyExpiryDispatch();
               manual = false;
               waiting = true;
               writeSync(3, "IOS_REAPPLY_MS=" + (completedAt - tap) + "\n");

@@ -51,20 +51,30 @@ final class RecoveryUITests: XCTestCase {
             return
         }
         let identifiers = ["gateway-settings-reconnect", "gateway-detail-reconnect"]
+        func visibleButtons() -> [XCUIElement] {
+            identifiers.flatMap { app.buttons.matching(identifier: $0).allElementsBoundByIndex }
+                .filter { $0.exists && $0.isHittable }
+        }
+
         let deadline = Date().addingTimeInterval(90)
         var scrolls = 0
         while Date() < deadline {
-            let visible = identifiers.compactMap { identifier -> XCUIElement? in
-                let button = app.buttons[identifier]
-                return button.exists && button.isHittable ? button : nil
-            }
-            if visible.count == 1, let button = visible.first {
+            let visible = visibleButtons()
+            if visible.count == 1, let button = visible.first, button.isEnabled {
                 let frame = button.frame
+                let identifier = button.identifier
                 Thread.sleep(forTimeInterval: 0.5)
-                guard button.exists, button.isEnabled, button.isHittable,
-                      !frame.isEmpty, frame == button.frame, app.state == .runningForeground
+                let settled = visibleButtons()
+                guard settled.count == 1, let target = settled.first,
+                      target.identifier == identifier, target.isEnabled, target.frame == frame,
+                      !frame.isEmpty, app.frame.contains(frame), app.state == .runningForeground,
+                      !app.alerts.firstMatch.exists
                 else { continue }
-                try self.tapOnce(button, action: "RECONNECT")
+                // Tap once inside the label portion of the row, avoiding XCTest's
+                // implicit scroll and choice of a hit point near the list edge.
+                let point = target.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.5))
+                guard frame.contains(point.screenPoint) else { continue }
+                try self.tapOnce(action: "RECONNECT") { point.tap() }
                 return
             }
             if visible.isEmpty && scrolls < 10 {
@@ -81,13 +91,13 @@ final class RecoveryUITests: XCTestCase {
     }
 
     @MainActor
-    private func tapOnce(_ button: XCUIElement, action: String) throws {
+    private func tapOnce(action: String, perform: () -> Void) throws {
         // Record the boundary in the driver sandbox, never in the product.
         let path = URL.documentsDirectory.appendingPathComponent("approval-tap.txt")
         let stamp = Int64(Date().timeIntervalSince1970 * 1000)
         let marker = "IOS_MANUAL_\(action)_MS_\(stamp)"
+        perform()
         try marker.write(to: path, atomically: true, encoding: .utf8)
-        button.tap()
         print(marker)
     }
 
@@ -112,7 +122,7 @@ final class RecoveryUITests: XCTestCase {
             for (title, action) in actions {
                 let matches = app.buttons.matching(NSPredicate(format: "label == %@", title))
                 for button in matches.allElementsBoundByIndex where button.isEnabled && button.isHittable {
-                    try self.tapOnce(button, action: action)
+                    try self.tapOnce(action: action) { button.tap() }
                     return
                 }
             }

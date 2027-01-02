@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { afterReconnect, classifyUIFailure, singleSettingsDispatch } from "./ui-diagnostics.mjs";
+import {
+  afterReconnect,
+  classifyUIFailure,
+  singleSettingsDispatch,
+  expiryDispatch,
+  expiryTap,
+} from "./ui-diagnostics.mjs";
 
 const privateText = "openclaw-debug://gateway?token=synthetic-canary";
 
@@ -83,4 +89,35 @@ test("one Settings tap must reach the handler and start its task in order", () =
     assert.equal(singleSettingsDispatch(events(...list)), false);
   }
   assert.deepEqual(events(privateText), []);
+});
+
+test("expiry requires a fresh, unambiguous Reconnect driver receipt", () => {
+  const stamp = 1800000000010;
+  const marker = "IOS_MANUAL_RECONNECT_MS_" + stamp;
+  const read = (s) => expiryTap(s, stamp - 10, stamp + 10);
+  assert.equal(read(marker), stamp);
+  for (const invalid of [
+    marker + "0",
+    marker + "\n" + marker,
+    marker.replace("RECONNECT", "RESUME"),
+    privateText,
+  ]) {
+    assert.throws(() => read(invalid), /^Error: invalid-expiry-tap$/);
+  }
+  assert.throws(() => expiryTap(marker, stamp + 1, stamp + 2), /invalid-expiry-tap/);
+  assert.throws(() => expiryTap(marker, stamp - 2, stamp - 1), /invalid-expiry-tap/);
+});
+
+test("a passing UI action without a fresh client acknowledgement never counts as delivery", () => {
+  const tap = Date.parse("2027-01-02T07:27:36.826Z");
+  const old = "[2027-01-02T07:27:36.825Z] settings reconnect received";
+  const labels = afterReconnect(old + "\n" + privateText, tap, 1234);
+  assert.equal(expiryDispatch(labels), "NO_RECEIPT");
+  assert.equal(expiryDispatch(["ACTION_RECEIVED"]), "NO_TASK");
+  assert.equal(expiryDispatch(["TASK_STARTED"]), "INVALID_DISPATCH");
+  const pair = ["ACTION_RECEIVED", "TASK_STARTED"];
+  assert.equal(expiryDispatch(pair), "ACKNOWLEDGED");
+  for (const flag of ["DISPATCH_STOPPED", "DISPATCH_OUT_OF_ORDER", "DUPLICATE_DISPATCH"]) {
+    assert.equal(expiryDispatch([...pair, flag]), "INVALID_DISPATCH");
+  }
 });
