@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { afterReconnect, classifyUIFailure } from "./ui-diagnostics.mjs";
+import { afterReconnect, classifyUIFailure, singleSettingsDispatch } from "./ui-diagnostics.mjs";
 
 const privateText = "openclaw-debug://gateway?token=synthetic-canary";
 
@@ -58,4 +58,29 @@ test("reconnect milestones exclude old connections and other routes", () => {
     "MANUAL_TARGET",
     "NODE_ATTEMPT",
   ]);
+});
+
+test("one Settings tap must reach the handler and start its task in order", () => {
+  const tap = Date.parse("2027-01-02T00:00:01.000Z");
+  const old = "[2027-01-02T00:00:00.000Z] settings reconnect received";
+  const events = (...items) =>
+    afterReconnect(
+      [old, ...items.map((s) => "[2027-01-02T00:00:01.100Z] settings reconnect " + s)].join("\n"),
+      tap,
+      1234,
+    );
+  assert.equal(singleSettingsDispatch(events("received", "started")), true);
+  for (const list of [
+    [],
+    ["started"],
+    ["received"],
+    ["started", "received"],
+    ["received", "superseded"],
+    ["received", "started", "received"],
+    ["received", "started", "started"],
+    ["received", "started", "unavailable"],
+  ]) {
+    assert.equal(singleSettingsDispatch(events(...list)), false);
+  }
+  assert.deepEqual(events(privateText), []);
 });

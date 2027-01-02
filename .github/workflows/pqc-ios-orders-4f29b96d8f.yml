@@ -1,4 +1,4 @@
-name: PQC iOS 26 request expiry and reapplication (2e3cdaf673)
+name: PQC iOS 26 request expiry and reapplication (87f668ef5c)
 on:
   push:
     branches: [review/ios-resilience-4f29b96d8f]
@@ -7,7 +7,7 @@ permissions:
   contents: read
 
 env:
-  PRODUCT_SHA: 2e3cdaf6736ba4dbe5a07aad4b7c6db992f25099
+  PRODUCT_SHA: 87f668ef5c9241c0fe6e50cb287f0212ef5e8e11
 
 jobs:
   ios:
@@ -225,7 +225,7 @@ jobs:
               done
               case "$variant" in
                 expiry)
-                  for item in OBSERVER_READ STILL_PENDING_240S EXPIRED_WITHOUT_GRANT OLD_ID_REFUSED OBSERVER_QUIET TAPPED_RECONNECT MANUAL_UI_TAP POST_TAP_NODE_ATTEMPT MANUAL_TCP_ACCEPT MANUAL_HTTP_UPGRADE RECONNECT_UI_TEST FRESH_REQUEST_AFTER_TAP DISTINCT_REQUEST_SAME_IDENTITY STALE_APPROVAL_LEFT_NEW_PENDING AUTO_APPROVAL_RESUMED CORRECTED_IN_ORIGINAL_PROCESS LIVE_CLIENT_AND_DATABASE RELAUNCHED_AFTER_APPROVAL NO_PENDING_AFTER_RELAUNCH; do
+                  for item in OBSERVER_READ STILL_PENDING_240S EXPIRED_WITHOUT_GRANT OLD_ID_REFUSED OBSERVER_QUIET TAPPED_RECONNECT MANUAL_UI_TAP POST_TAP_ACTION_RECEIVED POST_TAP_TASK_STARTED POST_TAP_ACTIVE_TARGET POST_TAP_MANUAL_TARGET POST_TAP_NODE_ATTEMPT MANUAL_TCP_ACCEPT MANUAL_HTTP_UPGRADE RECONNECT_UI_TEST FRESH_REQUEST_AFTER_TAP DISTINCT_REQUEST_SAME_IDENTITY STALE_APPROVAL_LEFT_NEW_PENDING AUTO_APPROVAL_RESUMED CORRECTED_IN_ORIGINAL_PROCESS LIVE_CLIENT_AND_DATABASE RELAUNCHED_AFTER_APPROVAL NO_PENDING_AFTER_RELAUNCH; do
                     require_marker "$item"
                   done
                   if grep -Eq '^IOS_TOKEN_RECOVERY_(EXPLICIT_|CONFIRMED_IN_RETRY_PROCESS|RECOVERED_BY_RELAUNCH|TRANSPORT_CLOSED)' "$tmp/markers"; then
@@ -313,6 +313,6 @@ jobs:
           import json,sys
           r=json.load(sys.stdin)
           print("IOS_ORDER_TESTS_PASSED=" + str(r["passedTests"]))
-          assert r["passedTests"] >= 18 and not r["failedTests"] and not r["skippedTests"]'
+          assert r["passedTests"] >= 19 and not r["failedTests"] and not r["skippedTests"]'
           git diff --exit-code --quiet HEAD -- Sources Tests
           echo "IOS_RETRY_ORDER=PASS"

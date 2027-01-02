@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { withGateway } from "./gateway-session.mjs";
-import { afterReconnect, classifyUIFailure } from "./ui-diagnostics.mjs";
+import { afterReconnect, classifyUIFailure, singleSettingsDispatch } from "./ui-diagnostics.mjs";
 
 const exec = promisify(execFile);
 const udid = process.env.SIM_ID;
@@ -188,7 +188,9 @@ async function launch(port, waitForProof, token) {
       stage = "explicit-relaunch";
       assert(confirmation, "ui-not-started");
       const error = await confirmation;
-      if (error) throw error;
+      if (error) {
+        throw error;
+      }
       await verifyLiveCorrection();
       checkDatabase(database, original);
       assert(inode(database) === dbInode && inode(binary) === appInode, "retry-install");
@@ -204,20 +206,25 @@ async function launch(port, waitForProof, token) {
     let manualTap;
     const reportReconnect = () => {
       const labels = afterReconnect(logText(), manualTap, port);
-      for (const label of labels) mark("POST_TAP_" + label);
+      for (const label of labels) {
+        mark("POST_TAP_" + label);
+      }
       return labels;
     };
     async function manualResume(original, begin) {
       stage = "manual-resume";
       assert(confirmation, "ui-not-started");
       const error = await confirmation;
-      if (error) throw error;
+      if (error) {
+        throw error;
+      }
       await verifyLiveCorrection();
       checkDatabase(database, original);
       assert(inode(database) === dbInode && inode(binary) === appInode, "manual-install");
       begin();
       mark("MANUAL_UI_STARTED");
-      const tap = await runUI("testReconnectAfterApproval");
+      const expiry = process.env.APPROVAL_CASE === "expiry";
+      const tap = await runUI(expiry ? "testReconnectAfterExpiry" : "testReconnectAfterApproval");
       manualTap = tap;
       await verifyLiveCorrection();
       mark("MANUAL_UI_TAP");
@@ -271,7 +278,7 @@ async function launch(port, waitForProof, token) {
         }
         const { stdout, stderr } = await run;
         const output = stdout + stderr;
-        if (testName === "testReconnectAfterApproval") {
+        if (testName === "testReconnectAfterApproval" || testName === "testReconnectAfterExpiry") {
           const pattern = /IOS_MANUAL_(RESUME|RECONNECT|RETRY)_MS_(\d{13})/;
           let match = output.match(pattern);
           if (!match) {
@@ -350,6 +357,9 @@ async function launch(port, waitForProof, token) {
             assert(logText().includes(connected), "live-client-log");
             if (manualTap) {
               const labels = reportReconnect();
+              if (process.env.APPROVAL_CASE === "expiry") {
+                assert(singleSettingsDispatch(labels), "settings-dispatch");
+              }
               assert(labels.includes("NODE_ATTEMPT"), "no-post-tap-attempt");
             }
             mark("LIVE_CLIENT_AND_DATABASE");

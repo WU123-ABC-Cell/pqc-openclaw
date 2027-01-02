@@ -44,19 +44,57 @@ export function classifyUIFailure(output, summary) {
 // Report only fixed milestones, never client-supplied data or credentials.
 export function afterReconnect(text, tap, port) {
   const labels = new Set();
+  let received = 0;
+  let started = 0;
   for (const line of text.split("\n")) {
     const match = /^\[([0-9T:Z.-]+)\] (.*)$/.exec(line);
-    if (!match || !(Date.parse(match[1]) >= tap)) continue;
+    if (!match || !(Date.parse(match[1]) >= tap)) {
+      continue;
+    }
     const msg = match[2];
-    if (msg === "local network access requested reason=connect_active_gateway")
+    if (msg === "settings reconnect received") {
+      received++;
+      labels.add("ACTION_RECEIVED");
+    }
+    if (msg === "settings reconnect started") {
+      started++;
+      if (received !== 1) {
+        labels.add("DISPATCH_OUT_OF_ORDER");
+      }
+      labels.add("TASK_STARTED");
+    }
+    if (msg === "settings reconnect unavailable" || msg === "settings reconnect superseded") {
+      labels.add("DISPATCH_STOPPED");
+    }
+    if (msg === "local network access requested reason=connect_active_gateway") {
       labels.add("ACTIVE_TARGET");
-    if (msg === "local network access requested reason=connect_manual") labels.add("MANUAL_TARGET");
+    }
+    if (msg === "local network access requested reason=connect_manual") {
+      labels.add("MANUAL_TARGET");
+    }
     const attempt = /^connect attempt epochMs=(\d+) url=ws:\/\/127\.0\.0\.1:(\d+)\/?$/.exec(msg);
-    if (attempt && Number(attempt[1]) >= tap && Number(attempt[2]) === port)
+    if (attempt && Number(attempt[1]) >= tap && Number(attempt[2]) === port) {
       labels.add("NODE_ATTEMPT");
-    if (msg === "gateway connected host=127.0.0.1 scheme=ws") labels.add("NODE_CONNECTED");
-    if (msg === "operator gateway connected host=127.0.0.1 scheme=ws")
+    }
+    if (msg === "gateway connected host=127.0.0.1 scheme=ws") {
+      labels.add("NODE_CONNECTED");
+    }
+    if (msg === "operator gateway connected host=127.0.0.1 scheme=ws") {
       labels.add("OPERATOR_CONNECTED");
+    }
+  }
+  if (received > 1 || started > 1) {
+    labels.add("DUPLICATE_DISPATCH");
   }
   return [...labels];
+}
+
+export function singleSettingsDispatch(labels) {
+  return (
+    labels.includes("ACTION_RECEIVED") &&
+    labels.includes("TASK_STARTED") &&
+    !labels.some((name) =>
+      ["DISPATCH_STOPPED", "DISPATCH_OUT_OF_ORDER", "DUPLICATE_DISPATCH"].includes(name),
+    )
+  );
 }
