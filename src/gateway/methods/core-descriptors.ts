@@ -281,7 +281,7 @@ const CORE_GATEWAY_METHOD_SPECS = [
     { advertise: false },
   ],
   ["node.rename", "nodes", "operator.pairing", "<=2026.7"],
-  ["node.operatorPairing.status", "nodes", "node", "2026.12"],
+  ["node.operatorPairing.status", "nodes", "node", "2026.7"],
   ["node.list", "nodes", "operator.read", "<=2026.7"],
   ["node.describe", "nodes", "operator.read", "<=2026.7"],
   ["node.pluginSurface.refresh", "nodes", "node", "<=2026.7"],

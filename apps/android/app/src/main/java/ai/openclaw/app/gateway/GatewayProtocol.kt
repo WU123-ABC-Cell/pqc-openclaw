@@ -375,6 +375,7 @@ enum class GatewayMethod(
   DeviceTokenRevoke("device.token.revoke"),
   DevicePairSetupCode("device.pair.setupCode"),
   NodeRename("node.rename"),
+  NodeOperatorPairingStatus("node.operatorPairing.status"),
   NodeList("node.list"),
   NodeDescribe("node.describe"),
   NodePluginSurfaceRefresh("node.pluginSurface.refresh"),

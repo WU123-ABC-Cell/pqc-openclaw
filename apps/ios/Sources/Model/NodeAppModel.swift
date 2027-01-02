@@ -10966,6 +10966,7 @@ extension NodeAppModel {
                     problem?.kind == .pairingRoleUpgradeRequired && other == nil && !self.hasGatewaySessionResetInFlight
             }
             let connected = { pendingOperator ? self.gatewayConnected : self.operatorConnected }
+            let operatorStatusMethod = "node.operatorPairing.status"
             let approvedRoute: GatewayNodeSessionRoute? = await approval.approvedRoute(
                 isCurrent: waiting,
                 currentRoute: { original in
@@ -10977,7 +10978,7 @@ extension NodeAppModel {
                 },
                 describe: { route in
                     try await observer.request(
-                        method: pendingOperator ? "node.operatorPairing.status" : "node.describe",
+                        method: pendingOperator ? operatorStatusMethod : "node.describe",
                         params: pendingOperator ? [:] : ["nodeId": .init(approval.deviceID)],
                         timeoutMs: 4000,
                         ifCurrentRoute: route)
