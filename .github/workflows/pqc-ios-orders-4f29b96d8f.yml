@@ -1,4 +1,4 @@
-name: PQC iOS 26 request expiry and reapplication (d2abd51ed9)
+name: PQC iOS 26 Reconnect tap vs 200 ms press (d2abd51ed9)
 on:
   push:
     branches: [review/ios-resilience-4f29b96d8f]
@@ -18,6 +18,7 @@ jobs:
         first: [operator, node]
         round: [1, 2]
     env:
+      ROUND: ${{ matrix.round }}
       FIRST_ROLE: ${{ matrix.first }}
     runs-on: macos-26
     timeout-minutes: 180
@@ -187,7 +188,16 @@ jobs:
             node) order=NODE_FIRST; approved=OPERATOR_ROLE_APPROVED ;;
             *) exit 1 ;;
           esac
-          for variant in expiry; do
+          # Reverse order on the second runner. Each gesture gets its own
+          # simulator, state, gateway, driver container and result bundles.
+          case "$ROUND" in
+            1) gestures=(tap press) ;;
+            2) gestures=(press tap) ;;
+            *) exit 1 ;;
+          esac
+          variant=expiry
+          for gesture in "${gestures[@]}"; do
+            echo "IOS_PAIR_BEGIN=$gesture"
             scenario=recovery
             echo "IOS_CASE=$variant"
             set +e
@@ -213,13 +223,14 @@ jobs:
               xcrun simctl bootstatus "$SIM_ID" -b
               mkdir "$tmp/state"
               env -i PATH="$PATH" HOME="$HOME" TMPDIR="$TMPDIR" LANG=en_US.UTF-8 \
-                APPROVAL_CASE="$variant" FIRST_ROLE="$FIRST_ROLE" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" SIM_ID="$SIM_ID" PRODUCT_SHA="$PRODUCT_SHA" \
+                TOUCH_MODE="$gesture" APPROVAL_CASE="$variant" FIRST_ROLE="$FIRST_ROLE" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" SIM_ID="$SIM_ID" PRODUCT_SHA="$PRODUCT_SHA" \
                 OPENCLAW_HOME="$tmp" OPENCLAW_STATE_DIR="$tmp/state" OPENCLAW_CONFIG_PATH="$tmp/state/openclaw.json" \
                 OPENCLAW_SKIP_BROWSER_CONTROL_SERVER=1 OPENCLAW_SKIP_CANVAS_HOST=1 OPENCLAW_SKIP_CHANNELS=1 \
                 OPENCLAW_SKIP_CRON=1 OPENCLAW_SKIP_GMAIL_WATCHER=1 OPENCLAW_SKIP_PROVIDERS=1 \
                 node --import tsx validation/.github/scripts/ios-native/app-handshake.mjs \
                 "$OPENCLAW_E2E_APP" "$bundle" "$scenario" "$seed" "$fixture" "$uiData" 3>&1 >"$tmp/private.log" 2>&1 | tee "$tmp/markers"
               require_marker() { grep -Fxq "IOS_TOKEN_RECOVERY_$1=PASS" "$tmp/markers"; }
+              grep -Fxq "IOS_DRIVER_GESTURE=$gesture" "$tmp/markers"
               for marker in "$order" "$approved" LIVE_APPROVED_BOTH_ROLES SAME_INSTALL_AND_DATABASE REAL_CLIENT_GATEWAY; do
                 require_marker "$marker"
               done
@@ -268,6 +279,7 @@ jobs:
             )
             rc=$?
             set -e
+            echo "IOS_PAIR_END=$gesture,$rc"
             if [[ $rc != 0 ]]; then
               echo "IOS_CASE_FAILED=$variant"
               failed=1

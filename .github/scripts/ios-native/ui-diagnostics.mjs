@@ -101,13 +101,13 @@ export function singleSettingsDispatch(labels) {
 
 // Read only this invocation's atomically published receipt. XCTest stdout may
 // contain echoed messages, and the runner's Documents directory can persist.
-export function expiryTap(receipt, started, finished) {
-  const match = /^IOS_MANUAL_RECONNECT_MS_(\d{13})$/.exec(receipt);
-  const stamp = Number(match?.[1]);
-  if (!Number.isSafeInteger(stamp) || stamp < started || stamp > finished) {
+export function expiryTap(receipt, started, finished, mode) {
+  const match = /^IOS_MANUAL_RECONNECT_(TAP|PRESS)_(SETTINGS|DETAIL)_MS_(\d{13})$/.exec(receipt);
+  const stamp = Number(match?.[3]);
+  if (!match || match[1].toLowerCase() !== mode || stamp < started || stamp > finished) {
     throw new Error("invalid-expiry-tap");
   }
-  return stamp;
+  return { stamp, gesture: match[1].toLowerCase(), row: match[2] };
 }
 
 export function expiryDispatch(labels) {
@@ -124,4 +124,24 @@ export function expiryDispatch(labels) {
     return "INVALID_DISPATCH";
   }
   return labels.includes("ACTION_RECEIVED") ? "NO_TASK" : "NO_RECEIPT";
+}
+
+// Do not persist the unified log, event metadata, or arbitrary application messages.
+export function settingsEvent(line, pid) {
+  try {
+    const entry = JSON.parse(line);
+    if (
+      entry?.processID === pid &&
+      entry.category === "GatewayDiag" &&
+      typeof entry.eventMessage === "string" &&
+      /^\[[0-9T:Z.-]+\] settings reconnect (received|started|unavailable|superseded)$/.test(
+        entry.eventMessage,
+      )
+    ) {
+      return entry.eventMessage;
+    }
+  } catch {
+    // log stream may emit status lines outside the JSON records.
+  }
+  return null;
 }

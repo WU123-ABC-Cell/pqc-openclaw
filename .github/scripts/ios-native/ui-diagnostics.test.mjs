@@ -6,6 +6,7 @@ import {
   singleSettingsDispatch,
   expiryDispatch,
   expiryTap,
+  settingsEvent,
 } from "./ui-diagnostics.mjs";
 
 const privateText = "openclaw-debug://gateway?token=synthetic-canary";
@@ -93,10 +94,19 @@ test("one Settings tap must reach the handler and start its task in order", () =
 
 test("expiry requires a fresh, unambiguous Reconnect driver receipt", () => {
   const stamp = 1800000000010;
-  const marker = "IOS_MANUAL_RECONNECT_MS_" + stamp;
-  const read = (s) => expiryTap(s, stamp - 10, stamp + 10);
-  assert.equal(read(marker), stamp);
+  const marker = "IOS_MANUAL_RECONNECT_TAP_SETTINGS_MS_" + stamp;
+  const read = (s) => expiryTap(s, stamp - 10, stamp + 10, "tap");
+  assert.deepEqual(read(marker), { stamp, gesture: "tap", row: "SETTINGS" });
+  const other = marker.replace("TAP_SETTINGS", "PRESS_DETAIL");
+  assert.deepEqual(expiryTap(other, stamp, stamp, "press"), {
+    stamp,
+    gesture: "press",
+    row: "DETAIL",
+  });
+  assert.throws(() => expiryTap(marker, stamp, stamp, "press"), /invalid-expiry-tap/);
   for (const invalid of [
+    other,
+    marker.replace("SETTINGS", "UNKNOWN"),
     marker + "0",
     marker + "\n" + marker,
     marker.replace("RECONNECT", "RESUME"),
@@ -104,8 +114,8 @@ test("expiry requires a fresh, unambiguous Reconnect driver receipt", () => {
   ]) {
     assert.throws(() => read(invalid), /^Error: invalid-expiry-tap$/);
   }
-  assert.throws(() => expiryTap(marker, stamp + 1, stamp + 2), /invalid-expiry-tap/);
-  assert.throws(() => expiryTap(marker, stamp - 2, stamp - 1), /invalid-expiry-tap/);
+  assert.throws(() => expiryTap(marker, stamp + 1, stamp + 2, "tap"), /invalid-expiry-tap/);
+  assert.throws(() => expiryTap(marker, stamp - 2, stamp - 1, "tap"), /invalid-expiry-tap/);
 });
 
 test("a passing UI action without a fresh client acknowledgement never counts as delivery", () => {
@@ -120,4 +130,15 @@ test("a passing UI action without a fresh client acknowledgement never counts as
   for (const flag of ["DISPATCH_STOPPED", "DISPATCH_OUT_OF_ORDER", "DUPLICATE_DISPATCH"]) {
     assert.equal(expiryDispatch([...pair, flag]), "INVALID_DISPATCH");
   }
+});
+
+test("system diagnostics only retain fixed events for the active client PID", () => {
+  const message = "[2027-01-02T07:27:36.826Z] settings reconnect received";
+  const record = (eventMessage, category = "GatewayDiag") =>
+    JSON.stringify({ processID: 12, category, eventMessage, other: privateText });
+  assert.equal(settingsEvent(record(message), 12), message);
+  assert.equal(settingsEvent(record(message), 13), null);
+  assert.equal(settingsEvent(record(message, "other"), 12), null);
+  assert.equal(settingsEvent(record(message + privateText), 12), null);
+  assert.equal(settingsEvent(privateText, 12), null);
 });

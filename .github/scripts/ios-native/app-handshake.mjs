@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
@@ -13,6 +14,7 @@ import {
   singleSettingsDispatch,
   expiryDispatch,
   expiryTap,
+  settingsEvent,
 } from "./ui-diagnostics.mjs";
 
 const exec = promisify(execFile);
@@ -217,6 +219,37 @@ async function launch(port, waitForProof, token) {
       }
       return labels;
     };
+    // Observe the existing synchronous OS logger separately from its async file sink.
+    // Diagnostic only: never accept a missing file or failed gateway proof on this basis.
+    let observer;
+    const observed = [];
+    function observeSettings() {
+      observer = spawn(
+        "xcrun",
+        [
+          "simctl",
+          "spawn",
+          udid,
+          "log",
+          "stream",
+          "--style",
+          "ndjson",
+          "--level",
+          "info",
+          "--predicate",
+          'process == "OpenClaw" AND category == "GatewayDiag" AND eventMessage CONTAINS "settings reconnect "',
+        ],
+        { stdio: ["ignore", "pipe", "ignore"] },
+      );
+      observer.on("error", () => {});
+      const lines = createInterface({ input: observer.stdout });
+      lines.on("line", (line) => {
+        const msg = settingsEvent(line, Number(activePID));
+        if (msg && observed.length < 64) {
+          observed.push(msg);
+        }
+      });
+    }
     function verifyExpiryDispatch() {
       const dispatch = expiryDispatch(afterReconnect(logText(), manualTap, port));
       mark("SETTINGS_" + dispatch);
@@ -236,7 +269,13 @@ async function launch(port, waitForProof, token) {
       begin();
       mark("MANUAL_UI_STARTED");
       const expiry = process.env.APPROVAL_CASE === "expiry";
-      const tap = await runUI(expiry ? "testReconnectAfterExpiry" : "testReconnectAfterApproval");
+      const mode = process.env.TOUCH_MODE;
+      if (expiry) {
+        assert(mode === "tap" || mode === "press", "invalid-touch-mode");
+        observeSettings();
+      }
+      const test = mode === "tap" ? "testQuickTapAfterExpiry" : "testShortPressAfterExpiry";
+      const tap = await runUI(expiry ? test : "testReconnectAfterApproval");
       manualTap = tap;
       await verifyLiveCorrection();
       mark("MANUAL_UI_TAP");
@@ -291,17 +330,21 @@ async function launch(port, waitForProof, token) {
         }
         const { stdout, stderr } = await run;
         const output = stdout + stderr;
-        if (testName === "testReconnectAfterExpiry") {
+        if (testName === "testQuickTapAfterExpiry" || testName === "testShortPressAfterExpiry") {
           const finished = Date.now();
           const runner = await sim("get_app_container", [
             "org.openclawtest.RecoveryUITests.xctrunner",
             "data",
           ]);
-          tap = expiryTap(
+          const receipt = expiryTap(
             readFileSync(join(runner, "Documents", "approval-tap.txt"), "utf8"),
             started,
             finished,
+            process.env.TOUCH_MODE,
           );
+          tap = receipt.stamp;
+          writeSync(3, "IOS_DRIVER_GESTURE=" + receipt.gesture + "\n");
+          writeSync(3, "IOS_DRIVER_ROW=" + receipt.row + "\n");
           mark("DRIVER_TAP_ISSUED");
           writeSync(3, "IOS_MANUAL_TAP_MS=" + tap + "\n");
         } else if (testName === "testReconnectAfterApproval") {
@@ -411,23 +454,32 @@ async function launch(port, waitForProof, token) {
           once: true,
         });
       }),
-    ]).catch((error) => {
-      if (manualTap) {
-        const labels = reportReconnect();
-        if (process.env.APPROVAL_CASE === "expiry") {
-          mark("FAILURE_STAGE_" + expiryDispatch(labels));
+    ])
+      .catch((error) => {
+        if (manualTap) {
+          const labels = reportReconnect();
+          if (process.env.APPROVAL_CASE === "expiry") {
+            mark("FAILURE_STAGE_" + expiryDispatch(labels));
+          }
+          throw error;
+        }
+        const text = logText();
+        if (text.includes(attempt)) {
+          mark("CLIENT_ATTEMPT");
+        }
+        if (text.includes(connected)) {
+          mark("CLIENT_CONNECTED_LOG");
         }
         throw error;
-      }
-      const text = logText();
-      if (text.includes(attempt)) {
-        mark("CLIENT_ATTEMPT");
-      }
-      if (text.includes(connected)) {
-        mark("CLIENT_CONNECTED_LOG");
-      }
-      throw error;
-    });
+      })
+      .finally(() => {
+        if (observer) {
+          observer.kill();
+          const labels = afterReconnect(observed.join("\n"), manualTap, port);
+          const outcome = labels.length ? expiryDispatch(labels) : "UNOBSERVED";
+          writeSync(3, "IOS_SYSTEM_DISPATCH=" + outcome + "\n");
+        }
+      });
     stage = "app-confirmation";
     const expectedLog = proof.rejected ? "] gateway connect error:" : connected;
     for (let n = 0; n < 240 && !logText().includes(expectedLog); n++) {

@@ -41,7 +41,17 @@ final class RecoveryUITests: XCTestCase {
     // Use stable product identifiers for expiry. A label or list index can point
     // at a different row by the time a scrolling SwiftUI List settles.
     @MainActor
-    func testReconnectAfterExpiry() throws {
+    func testQuickTapAfterExpiry() throws {
+        try self.reconnectAfterExpiry(quickTap: true)
+    }
+
+    @MainActor
+    func testShortPressAfterExpiry() throws {
+        try self.reconnectAfterExpiry(quickTap: false)
+    }
+
+    @MainActor
+    private func reconnectAfterExpiry(quickTap: Bool) throws {
         let app = XCUIApplication(bundleIdentifier: recoveryProductID)
         if app.state == .runningBackground || app.state == .runningBackgroundSuspended {
             app.activate()
@@ -74,9 +84,12 @@ final class RecoveryUITests: XCTestCase {
                 // implicit scroll and choice of a hit point near the list edge.
                 let point = target.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.5))
                 guard frame.contains(point.screenPoint) else { continue }
-                // Give the scrollable row a single stationary finger-down interval
-                // before release. Never send a second touch if delivery is lost.
-                try self.tapOnce(action: "RECONNECT") { point.press(forDuration: 0.2) }
+                let row = identifier == "gateway-settings-reconnect" ? "SETTINGS" : "DETAIL"
+                if quickTap {
+                    try self.tapOnce(action: "RECONNECT_TAP_" + row) { point.tap() }
+                } else {
+                    try self.tapOnce(action: "RECONNECT_PRESS_" + row) { point.press(forDuration: 0.2) }
+                }
                 return
             }
             if visible.isEmpty && scrolls < 10 {
