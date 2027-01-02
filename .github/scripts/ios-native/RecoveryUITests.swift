@@ -74,7 +74,9 @@ final class RecoveryUITests: XCTestCase {
                 // implicit scroll and choice of a hit point near the list edge.
                 let point = target.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.5))
                 guard frame.contains(point.screenPoint) else { continue }
-                try self.tapOnce(action: "RECONNECT") { point.tap() }
+                // Give the scrollable row a single stationary finger-down interval
+                // before release. Never send a second touch if delivery is lost.
+                try self.tapOnce(action: "RECONNECT") { point.press(forDuration: 0.2) }
                 return
             }
             if visible.isEmpty && scrolls < 10 {
