@@ -500,8 +500,36 @@ private func waitUntil(
         #expect(appModel.lastGatewayProblem == problem)
     }
 
-    @Test(arguments: [true, false])
-    @MainActor func `node first role retry owns the handoff until reset ends`(disconnect: Bool) async throws {
+    @Test @MainActor func `disconnect supersedes a queued settings reconnect`() async throws {
+        let registry = GatewayRegistryTestIsolation()
+        defer { registry.restore() }
+        let state = try TemporaryOpenClawState(instanceID: UUID().uuidString)
+        defer { state.restore() }
+        try #require(saveActiveManualGateway(
+            host: "127.0.0.1",
+            port: 1,
+            useTLS: false,
+            stableID: "manual|127.0.0.1|1"))
+        let appModel = NodeAppModel()
+        defer { appModel.disconnectGateway() }
+        let controller = GatewayConnectionController(appModel: appModel, startDiscovery: false)
+        let retry = try #require(controller.reconnectFromSettings())
+        appModel.disconnectGateway()
+        let generation = appModel.gatewayConnectGeneration
+        await retry.value
+        await appModel.waitForGatewaySessionResetIfNeeded()
+        #expect(!controller.settingsReconnectBusy)
+        #expect(appModel.gatewayConnectGeneration == generation)
+        #expect(appModel.activeGatewayConnectConfig == nil)
+        #expect(!appModel._test_hasGatewayLoopTasks().node)
+        #expect(!appModel._test_hasGatewayLoopTasks().operator)
+    }
+
+    @Test(arguments: [true, false], [true, false])
+    @MainActor func `settings retry owns the handoff in either role order`(
+        operatorFirst: Bool,
+        disconnect: Bool) async throws
+    {
         let registry = GatewayRegistryTestIsolation()
         defer { registry.restore() }
         let instanceID = UUID().uuidString
@@ -518,16 +546,22 @@ private func waitUntil(
             instanceId: instanceID))
         let appModel = NodeAppModel()
         let controller = GatewayConnectionController(appModel: appModel, startDiscovery: false)
-        appModel.gatewayConnected = true
-        appModel.connectedGatewayID = stableID
-        appModel.applyOperatorGatewayConnectionProblem(GatewayConnectionProblem(
-            kind: .pairingRoleUpgradeRequired,
-            owner: .gateway,
-            title: "Approval needed",
-            message: "Approve operator role",
-            requestId: "expired",
-            retryable: false,
-            pauseReconnect: true))
+        if operatorFirst {
+            appModel.setOperatorConnected(true)
+            _ = appModel._test_applyNodeGatewayConnectionError(self.nodeRefusal(requestID: "expired"))
+        } else {
+            appModel.gatewayConnected = true
+            appModel.connectedGatewayID = stableID
+            appModel.applyOperatorGatewayConnectionProblem(GatewayConnectionProblem(
+                kind: .pairingRoleUpgradeRequired,
+                owner: .gateway,
+                title: "Approval needed",
+                message: "Approve operator role",
+                requestId: "expired",
+                retryable: false,
+                pauseReconnect: true))
+        }
+        try #require(appModel.gatewayPairingPaused)
 
         let release = AsyncStream<Void>.makeStream()
         let cleanup = Task {
@@ -536,27 +570,28 @@ private func waitUntil(
             }
         }
         var retiring = false
-        let oldNode = Task { @MainActor in
+        let retiringRole = Task { @MainActor in
             while !Task.isCancelled {
                 await Task.yield()
             }
             retiring = true
             await cleanup.value
         }
-        appModel._test_setGatewayLoopTasks(node: oldNode)
+        appModel._test_setGatewayLoopTasks(
+            node: operatorFirst ? nil : retiringRole,
+            operator: operatorFirst ? retiringRole : nil)
         defer {
             release.continuation.finish()
             appModel.disconnectGateway()
         }
 
-        var returned = false
-        let retry = Task { @MainActor in
-            await controller.connectActiveGateway()
-            returned = true
-        }
+        let retry = try #require(controller.reconnectFromSettings())
+        #expect(controller.settingsReconnectBusy)
+        #expect(controller.reconnectFromSettings() == nil)
         await waitUntil { retiring }
         try #require(retiring)
-        #expect(!returned)
+        #expect(controller.settingsReconnectBusy)
+        #expect(controller.reconnectFromSettings() == nil)
         #expect(appModel.hasGatewaySessionResetInFlight)
         #expect(appModel.gatewayPairingRequestId == "expired")
         if disconnect {
@@ -565,7 +600,7 @@ private func waitUntil(
         release.continuation.finish()
         await retry.value
         await appModel.waitForGatewaySessionResetIfNeeded()
-        #expect(returned)
+        #expect(!controller.settingsReconnectBusy)
         #expect(!appModel.gatewayPairingPaused)
         #expect(appModel.gatewayPairingRequestId == nil)
         let tasks = appModel._test_hasGatewayLoopTasks()

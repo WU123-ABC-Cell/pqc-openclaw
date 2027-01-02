@@ -97,6 +97,7 @@ final class GatewayConnectionController {
     private(set) var discoveryStatusText: String = "Idle"
     private(set) var discoveryDebugLog: [GatewayDiscoveryModel.DebugLogEntry] = []
     private(set) var pendingTrustPrompt: TrustPrompt?
+    private(set) var settingsReconnectBusy = false
     let operatorFleet = GatewayOperatorFleet()
 
     private let discovery = GatewayDiscoveryModel()
@@ -503,6 +504,29 @@ final class GatewayConnectionController {
               self.pendingAutoConnectSuppressionGeneration == lease.generation
         else { return nil }
         return self.pendingAutoConnectTask
+    }
+
+    /// Claim the tap before the Settings view can be replaced or another tap can enqueue a retry.
+    @discardableResult
+    func reconnectFromSettings() -> Task<Void, Never>? {
+        GatewayDiagnostics.log("settings reconnect received")
+        guard let appModel, !appModel.isAppleReviewDemoModeEnabled, !self.settingsReconnectBusy else {
+            GatewayDiagnostics.log("settings reconnect unavailable")
+            return nil
+        }
+        self.settingsReconnectBusy = true
+        let generation = appModel.gatewayConnectGeneration
+        return Task { @MainActor in
+            defer { self.settingsReconnectBusy = false }
+            guard !Task.isCancelled, !appModel.isAppleReviewDemoModeEnabled,
+                  generation == appModel.gatewayConnectGeneration
+            else {
+                GatewayDiagnostics.log("settings reconnect superseded")
+                return
+            }
+            GatewayDiagnostics.log("settings reconnect started")
+            await self.connectActiveGateway()
+        }
     }
 
     func connectActiveGateway() async {

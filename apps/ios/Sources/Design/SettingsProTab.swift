@@ -45,7 +45,6 @@ struct SettingsProTab: View {
     @AppStorage("onboarding.requestID") var onboardingRequestID: Int = 0
     @AppStorage(NotificationServingPreference.storageKey) var notificationServingEnabled: Bool =
         NotificationServingPreference.defaultEnabled
-    @State var isReconnectingGateway = false
     @State var isRefreshingGateway = false
     @State var isChangingLocationMode = false
     @State var connectingGateway: GatewayConnectionAttempt?

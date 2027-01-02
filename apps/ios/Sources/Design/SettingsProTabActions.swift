@@ -124,14 +124,6 @@ extension SettingsProTab {
         }
     }
 
-    func reconnectGateway() async {
-        guard !self.appModel.isAppleReviewDemoModeEnabled else { return }
-        guard !self.isReconnectingGateway else { return }
-        self.isReconnectingGateway = true
-        defer { self.isReconnectingGateway = false }
-        await self.gatewayController.connectActiveGateway()
-    }
-
     func switchGateway(to entry: GatewaySettingsStore.GatewayRegistryEntry) async {
         guard self.connectingGateway == nil else { return }
         self.connectingGateway = .gateway(entry.id)

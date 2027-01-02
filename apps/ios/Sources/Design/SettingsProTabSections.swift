@@ -334,12 +334,13 @@ extension SettingsProTab {
 
             Section {
                 Button {
-                    Task { await self.reconnectGateway() }
+                    self.gatewayController.reconnectFromSettings()
                 } label: {
                     Label("Reconnect", systemImage: "arrow.triangle.2.circlepath")
                         .font(OpenClawType.body)
                 }
-                .disabled(self.isReconnectingGateway || self.appModel.isAppleReviewDemoModeEnabled)
+                .accessibilityIdentifier("gateway-detail-reconnect")
+                .disabled(self.gatewayController.settingsReconnectBusy || self.appModel.isAppleReviewDemoModeEnabled)
                 Button {
                     Task { await self.runDiagnostics() }
                 } label: {
@@ -817,11 +818,12 @@ extension SettingsProTab {
                 title: "Reconnect",
                 icon: "arrow.triangle.2.circlepath",
                 color: OpenClawBrand.accent,
-                isBusy: self.isReconnectingGateway,
+                isBusy: self.gatewayController.settingsReconnectBusy,
                 isDisabled: self.appModel.isAppleReviewDemoModeEnabled)
             {
-                Task { await self.reconnectGateway() }
+                self.gatewayController.reconnectFromSettings()
             }
+            .accessibilityIdentifier("gateway-settings-reconnect")
 
             self.gatewayActionButton(
                 title: "Diagnose",
